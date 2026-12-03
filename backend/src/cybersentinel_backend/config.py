@@ -15,6 +15,8 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        # Validation errors reach startup logs; never echo raw values such as the password.
+        hide_input_in_errors=True,
         populate_by_name=True,
     )
 

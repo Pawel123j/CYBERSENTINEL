@@ -100,6 +100,11 @@ Expected behavior:
   check; it returns HTTP 503 without exposing connection details when the
   database is unavailable.
 - The frontend reports the real API status rather than simulated SOC data.
+  A check is shown as available only when its endpoint answers HTTP 2xx with
+  the documented state (`"status": "ok"` for `live`, `"status": "ready"` for
+  `ready`); any other body is shown as unavailable.
+  A request that gets no answer within 5 seconds, or a proxy 502/504, is shown
+  as unavailable too, so a hung backend is never reported as healthy.
 
 Run backend tests and static checks from an isolated Python 3.12 environment:
 
@@ -120,15 +125,52 @@ Push-Location frontend
 pnpm install --frozen-lockfile
 pnpm lint
 pnpm typecheck
+pnpm test
 pnpm build
 Pop-Location
 ```
+
+`pnpm dev` (port 5173) and `pnpm preview` of a production build (port 4173)
+both proxy `/api` to `VITE_API_PROXY_TARGET`, falling back to
+`http://localhost:8000` when the variable is unset or empty. Point it at a
+backend on another port, for example
+`VITE_API_PROXY_TARGET=http://127.0.0.1:8001 pnpm dev`.
 
 Run the repository-level security and configuration checks:
 
 ```powershell
 & .\.venv\Scripts\python.exe -m pytest tests\test_foundation_configuration.py
 & .\.venv\Scripts\python.exe -m ruff check tests
+```
+
+The same local checks on Linux or macOS (Python 3.12, Node.js 22 and pnpm 11;
+`corepack enable` provides the pnpm version pinned in `frontend/package.json`):
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -c backend/constraints.txt -e "./backend[dev]"
+(cd backend && ../.venv/bin/python -m pytest && ../.venv/bin/python -m ruff check . && ../.venv/bin/python -m mypy)
+.venv/bin/python -m pytest tests/test_foundation_configuration.py
+.venv/bin/python -m ruff check tests
+(cd frontend && pnpm install --frozen-lockfile && pnpm lint && pnpm typecheck && pnpm test && pnpm build)
+```
+
+The shortest first check of the health contract needs neither Docker nor
+PostgreSQL. Start the API against a database port where nothing listens:
+
+```bash
+cd backend
+POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=1 POSTGRES_DB=local POSTGRES_USER=local \
+  POSTGRES_PASSWORD=local-only-placeholder \
+  ../.venv/bin/uvicorn cybersentinel_backend.main:create_app --factory --port 8000
+```
+
+In a second terminal, liveness answers while readiness reports the missing
+database:
+
+```bash
+curl -i http://127.0.0.1:8000/api/health/live   # HTTP 200 {"status":"ok","version":"0.1.0"}
+curl -i http://127.0.0.1:8000/api/health/ready  # HTTP 503 {"detail":"Service is not ready"}, Retry-After: 5
 ```
 
 Run the black-box suite in healthy and database-outage phases. Every phase has
@@ -214,6 +256,9 @@ that their future features are available.
 - Host-facing development ports bind to loopback by default.
 - Health responses expose state only, never credentials, DSNs, or raw database
   exceptions.
+- A missing or invalid backend setting stops startup with an error that names
+  the variable (for example `POSTGRES_HOST  Field required`) but never echoes
+  any configured value.
 - Frontend build-time variables are treated as public and must never contain
   secrets.
 
