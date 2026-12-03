@@ -103,6 +103,8 @@ Expected behavior:
   A check is shown as available only when its endpoint answers HTTP 2xx with
   the documented state (`"status": "ok"` for `live`, `"status": "ready"` for
   `ready`); any other body is shown as unavailable.
+  A request that gets no answer within 5 seconds, or a proxy 502/504, is shown
+  as unavailable too, so a hung backend is never reported as healthy.
 
 Run backend tests and static checks from an isolated Python 3.12 environment:
 
@@ -224,6 +226,9 @@ that their future features are available.
 - Host-facing development ports bind to loopback by default.
 - Health responses expose state only, never credentials, DSNs, or raw database
   exceptions.
+- A missing or invalid backend setting stops startup with an error that names
+  the variable (for example `POSTGRES_HOST  Field required`) but never echoes
+  any configured value.
 - Frontend build-time variables are treated as public and must never contain
   secrets.
 

@@ -1,5 +1,14 @@
 export type HealthStatus = "ok" | "ready";
 
+/**
+ * Upper bound for one health request. Above the backend's 3 s readiness bound,
+ * and small enough that the request plus one retry ends before the next 15 s
+ * refresh, so a backend that stops answering is reported instead of hanging.
+ */
+export const HEALTH_REQUEST_TIMEOUT_MS = 5_000;
+
+const GATEWAY_STATUS_CODES = new Set([502, 504]);
+
 export interface HealthResponse {
   endpoint: string;
   statusCode: number;
@@ -57,10 +66,11 @@ function parseResponseBody(body: string): unknown {
 export async function fetchHealth(
   endpoint: string,
   signal: AbortSignal,
-  expectedStatus: HealthStatus
+  expectedStatus: HealthStatus,
+  timeoutMs: number = HEALTH_REQUEST_TIMEOUT_MS
 ): Promise<HealthResponse> {
   const response = await fetch(endpoint, {
-    signal,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
     headers: {
       Accept: "application/json",
     },
@@ -82,4 +92,22 @@ export async function fetchHealth(
     checkedAt: new Date().toISOString(),
     payload,
   };
+}
+
+export function describeHealthError(error: Error): string {
+  if (error.name === "TimeoutError") {
+    return `The endpoint did not answer within ${HEALTH_REQUEST_TIMEOUT_MS / 1_000} seconds.`;
+  }
+
+  if (error instanceof HealthEndpointError) {
+    return GATEWAY_STATUS_CODES.has(error.statusCode)
+      ? `The API proxy could not reach the backend (HTTP ${error.statusCode}).`
+      : `The backend responded with HTTP ${error.statusCode}.`;
+  }
+
+  if (error.name === "TypeError") {
+    return "The endpoint could not be reached through the API proxy.";
+  }
+
+  return error.message;
 }

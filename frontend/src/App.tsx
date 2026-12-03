@@ -4,8 +4,8 @@ import {
 } from "@tanstack/react-query";
 
 import {
+  describeHealthError,
   fetchHealth,
-  HealthEndpointError,
   type HealthResponse,
   type HealthStatus,
 } from "./api/health";
@@ -84,18 +84,6 @@ function getCheckState(
   return query.isError ? "unhealthy" : "healthy";
 }
 
-function formatError(error: Error): string {
-  if (error instanceof HealthEndpointError) {
-    return `The backend responded with HTTP ${error.statusCode}.`;
-  }
-
-  if (error.name === "TypeError") {
-    return "The endpoint could not be reached through the API proxy.";
-  }
-
-  return error.message;
-}
-
 function formatPayload(payload: unknown): string {
   if (typeof payload === "string") {
     return payload;
@@ -154,7 +142,7 @@ function HealthCard({ kind, query }: HealthCardProps) {
         {query.isError ? (
           <div>
             <p className="text-sm font-medium text-rose-200">
-              {formatError(query.error)}
+              {describeHealthError(query.error)}
             </p>
             {timestamp ? (
               <p className="mt-1.5 text-xs text-slate-500">
