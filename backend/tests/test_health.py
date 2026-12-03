@@ -68,6 +68,22 @@ def test_liveness_reports_version(app: FastAPI) -> None:
     assert response.json() == {"status": "ok", "version": "0.1.0"}
 
 
+def test_liveness_stays_ok_while_readiness_reports_outage(app: FastAPI) -> None:
+    probe_engine, execute = create_probe_engine(ConnectionRefusedError("synthetic outage"))
+    override_engine(app, probe_engine)
+
+    with TestClient(app) as client:
+        live_response = client.get("/api/health/live")
+        ready_response = client.get("/api/health/ready")
+
+    assert live_response.status_code == 200
+    assert live_response.json() == {"status": "ok", "version": "0.1.0"}
+    assert ready_response.status_code == 503
+    assert ready_response.json() == {"detail": "Service is not ready"}
+    cast(MagicMock, probe_engine).connect.assert_called_once_with()
+    execute.assert_awaited_once()
+
+
 def test_readiness_executes_select_one(app: FastAPI) -> None:
     probe_engine, execute = create_probe_engine()
     override_engine(app, probe_engine)
