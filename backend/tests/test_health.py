@@ -147,3 +147,25 @@ def test_lifespan_disposes_database_engine(
         lifecycle_engine.dispose.assert_not_awaited()
 
     lifecycle_engine.dispose.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize("interruption", [RuntimeError, asyncio.CancelledError])
+def test_lifespan_disposes_database_engine_when_interrupted(
+    settings: Settings,
+    lifecycle_engine: MagicMock,
+    interruption: type[BaseException],
+) -> None:
+    application = create_app(
+        settings=settings,
+        engine_factory=lambda _: cast(AsyncEngine, lifecycle_engine),
+    )
+
+    async def run_until_interrupted() -> None:
+        async with application.router.lifespan_context(application):
+            lifecycle_engine.dispose.assert_not_awaited()
+            raise interruption("synthetic interruption")
+
+    with pytest.raises(interruption):
+        asyncio.run(run_until_interrupted())
+
+    lifecycle_engine.dispose.assert_awaited_once_with()
