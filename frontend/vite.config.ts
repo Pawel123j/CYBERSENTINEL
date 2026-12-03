@@ -13,8 +13,9 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       proxy: {
         "/api": {
+          // An empty value means "unset", like ${VAR:-default} in Compose.
           target:
-            environment.VITE_API_PROXY_TARGET ?? "http://localhost:8000",
+            environment.VITE_API_PROXY_TARGET || "http://localhost:8000",
           changeOrigin: true,
         },
       },
