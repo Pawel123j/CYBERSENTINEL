@@ -131,6 +131,36 @@ Run the repository-level security and configuration checks:
 & .\.venv\Scripts\python.exe -m ruff check tests
 ```
 
+The same local checks on Linux or macOS (Python 3.12, Node.js 22 and pnpm 11;
+`corepack enable` provides the pnpm version pinned in `frontend/package.json`):
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -c backend/constraints.txt -e "./backend[dev]"
+(cd backend && ../.venv/bin/python -m pytest && ../.venv/bin/python -m ruff check . && ../.venv/bin/python -m mypy)
+.venv/bin/python -m pytest tests/test_foundation_configuration.py
+.venv/bin/python -m ruff check tests
+(cd frontend && pnpm install --frozen-lockfile && pnpm lint && pnpm typecheck && pnpm build)
+```
+
+The shortest first check of the health contract needs neither Docker nor
+PostgreSQL. Start the API against a database port where nothing listens:
+
+```bash
+cd backend
+POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=1 POSTGRES_DB=local POSTGRES_USER=local \
+  POSTGRES_PASSWORD=local-only-placeholder \
+  ../.venv/bin/uvicorn cybersentinel_backend.main:create_app --factory --port 8000
+```
+
+In a second terminal, liveness answers while readiness reports the missing
+database:
+
+```bash
+curl -i http://127.0.0.1:8000/api/health/live   # HTTP 200 {"status":"ok","version":"0.1.0"}
+curl -i http://127.0.0.1:8000/api/health/ready  # HTTP 503 {"detail":"Service is not ready"}, Retry-After: 5
+```
+
 Run the black-box suite in healthy and database-outage phases. Every phase has
 its own exit code, and the `finally` block restores PostgreSQL even when a test
 fails:
