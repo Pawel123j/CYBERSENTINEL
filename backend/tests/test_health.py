@@ -69,6 +69,22 @@ def test_liveness_reports_version(app: FastAPI) -> None:
     assert response.json() == {"status": "ok", "version": "0.1.0"}
 
 
+def test_liveness_stays_ok_while_readiness_reports_outage(app: FastAPI) -> None:
+    probe_engine, execute = create_probe_engine(ConnectionRefusedError("synthetic outage"))
+    override_engine(app, probe_engine)
+
+    with TestClient(app) as client:
+        live_response = client.get("/api/health/live")
+        ready_response = client.get("/api/health/ready")
+
+    assert live_response.status_code == 200
+    assert live_response.json() == {"status": "ok", "version": "0.1.0"}
+    assert ready_response.status_code == 503
+    assert ready_response.json() == {"detail": "Service is not ready"}
+    cast(MagicMock, probe_engine).connect.assert_called_once_with()
+    execute.assert_awaited_once()
+
+
 def test_readiness_executes_select_one(app: FastAPI) -> None:
     probe_engine, execute = create_probe_engine()
     override_engine(app, probe_engine)
@@ -163,5 +179,27 @@ def test_lifespan_disposes_database_engine(
 
     with TestClient(application):
         lifecycle_engine.dispose.assert_not_awaited()
+
+    lifecycle_engine.dispose.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize("interruption", [RuntimeError, asyncio.CancelledError])
+def test_lifespan_disposes_database_engine_when_interrupted(
+    settings: Settings,
+    lifecycle_engine: MagicMock,
+    interruption: type[BaseException],
+) -> None:
+    application = create_app(
+        settings=settings,
+        engine_factory=lambda _: cast(AsyncEngine, lifecycle_engine),
+    )
+
+    async def run_until_interrupted() -> None:
+        async with application.router.lifespan_context(application):
+            lifecycle_engine.dispose.assert_not_awaited()
+            raise interruption("synthetic interruption")
+
+    with pytest.raises(interruption):
+        asyncio.run(run_until_interrupted())
 
     lifecycle_engine.dispose.assert_awaited_once_with()
