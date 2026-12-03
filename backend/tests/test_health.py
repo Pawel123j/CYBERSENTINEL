@@ -1,6 +1,7 @@
 """Health endpoint tests."""
 
 import asyncio
+import logging
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -95,6 +96,39 @@ def test_readiness_failure_is_sanitized(app: FastAPI) -> None:
     assert private_error not in response.text
     assert response.headers["retry-after"] == "5"
     execute.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_class"),
+    [
+        (ConnectionRefusedError("connect to db.internal:5432 refused"), "ConnectionRefusedError"),
+        (TimeoutError(), "TimeoutError"),
+        (RuntimeError('password authentication failed for user "synthetic"'), "RuntimeError"),
+    ],
+)
+def test_readiness_failure_log_names_error_class_without_details(
+    app: FastAPI,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    expected_class: str,
+) -> None:
+    probe_engine, _ = create_probe_engine(error)
+    override_engine(app, probe_engine)
+
+    with (
+        caplog.at_level(logging.WARNING, logger=health.__name__),
+        TestClient(app) as client,
+    ):
+        response = client.get("/api/health/ready")
+
+    assert response.status_code == 503
+    records = [record for record in caplog.records if record.name == health.__name__]
+    assert [record.getMessage() for record in records] == [
+        f"Database readiness check failed: {expected_class}"
+    ]
+    assert all(record.exc_info is None for record in records)
+    if str(error):
+        assert str(error) not in caplog.text
 
 
 def test_readiness_timeout_is_bounded_and_sanitized(
