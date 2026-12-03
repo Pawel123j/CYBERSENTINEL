@@ -103,6 +103,8 @@ Expected behavior:
   A check is shown as available only when its endpoint answers HTTP 2xx with
   the documented state (`"status": "ok"` for `live`, `"status": "ready"` for
   `ready`); any other body is shown as unavailable.
+  A request that gets no answer within 5 seconds, or a proxy 502/504, is shown
+  as unavailable too, so a hung backend is never reported as healthy.
 
 Run backend tests and static checks from an isolated Python 3.12 environment:
 
@@ -127,6 +129,12 @@ pnpm test
 pnpm build
 Pop-Location
 ```
+
+`pnpm dev` (port 5173) and `pnpm preview` of a production build (port 4173)
+both proxy `/api` to `VITE_API_PROXY_TARGET`, falling back to
+`http://localhost:8000` when the variable is unset or empty. Point it at a
+backend on another port, for example
+`VITE_API_PROXY_TARGET=http://127.0.0.1:8001 pnpm dev`.
 
 Run the repository-level security and configuration checks:
 
@@ -218,6 +226,9 @@ that their future features are available.
 - Host-facing development ports bind to loopback by default.
 - Health responses expose state only, never credentials, DSNs, or raw database
   exceptions.
+- A missing or invalid backend setting stops startup with an error that names
+  the variable (for example `POSTGRES_HOST  Field required`) but never echoes
+  any configured value.
 - Frontend build-time variables are treated as public and must never contain
   secrets.
 
