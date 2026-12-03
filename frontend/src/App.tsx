@@ -4,9 +4,10 @@ import {
 } from "@tanstack/react-query";
 
 import {
+  describeHealthError,
   fetchHealth,
-  HealthEndpointError,
   type HealthResponse,
+  type HealthStatus,
 } from "./api/health";
 
 const REFRESH_INTERVAL_MS = 15_000;
@@ -21,16 +22,23 @@ interface HealthCardProps {
 
 const checkContent: Record<
   CheckKind,
-  { title: string; endpoint: string; description: string }
+  {
+    title: string;
+    endpoint: string;
+    expectedStatus: HealthStatus;
+    description: string;
+  }
 > = {
   live: {
     title: "Backend liveness",
     endpoint: "/api/health/live",
+    expectedStatus: "ok",
     description: "Confirms that the API process can answer an HTTP request.",
   },
   ready: {
     title: "Service readiness",
     endpoint: "/api/health/ready",
+    expectedStatus: "ready",
     description:
       "Confirms that the API reports itself ready to serve application traffic.",
   },
@@ -74,18 +82,6 @@ function getCheckState(
   }
 
   return query.isError ? "unhealthy" : "healthy";
-}
-
-function formatError(error: Error): string {
-  if (error instanceof HealthEndpointError) {
-    return `The backend responded with HTTP ${error.statusCode}.`;
-  }
-
-  if (error.name === "TypeError") {
-    return "The endpoint could not be reached through the API proxy.";
-  }
-
-  return error.message;
 }
 
 function formatPayload(payload: unknown): string {
@@ -146,7 +142,7 @@ function HealthCard({ kind, query }: HealthCardProps) {
         {query.isError ? (
           <div>
             <p className="text-sm font-medium text-rose-200">
-              {formatError(query.error)}
+              {describeHealthError(query.error)}
             </p>
             {timestamp ? (
               <p className="mt-1.5 text-xs text-slate-500">
@@ -221,18 +217,34 @@ function getFoundationState(
 export default function App() {
   const liveQuery = useQuery({
     queryKey: ["health", "live"],
-    queryFn: ({ signal }) => fetchHealth(checkContent.live.endpoint, signal),
+    queryFn: ({ signal }) =>
+      fetchHealth(
+        checkContent.live.endpoint,
+        signal,
+        checkContent.live.expectedStatus
+      ),
     refetchInterval: REFRESH_INTERVAL_MS,
   });
   const readyQuery = useQuery({
     queryKey: ["health", "ready"],
-    queryFn: ({ signal }) => fetchHealth(checkContent.ready.endpoint, signal),
+    queryFn: ({ signal }) =>
+      fetchHealth(
+        checkContent.ready.endpoint,
+        signal,
+        checkContent.ready.expectedStatus
+      ),
     refetchInterval: REFRESH_INTERVAL_MS,
   });
   const foundation = getFoundationState(liveQuery, readyQuery);
   const isRefreshing = liveQuery.isFetching || readyQuery.isFetching;
 
   const refreshHealth = () => {
+    // aria-disabled instead of disabled keeps keyboard focus on the button
+    // during the 15 s auto-refresh, so the click must be ignored here.
+    if (isRefreshing) {
+      return;
+    }
+
     void Promise.all([liveQuery.refetch(), readyQuery.refetch()]);
   };
 
@@ -301,8 +313,8 @@ export default function App() {
             <button
               type="button"
               onClick={refreshHealth}
-              disabled={isRefreshing}
-              className="mt-5 inline-flex min-h-10 w-full items-center justify-center rounded-xl border border-cyan-300/20 bg-cyan-300/[0.07] px-4 text-sm font-semibold text-cyan-100 transition hover:border-cyan-300/35 hover:bg-cyan-300/[0.11] focus-visible:ring-2 focus-visible:ring-cyan-300/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#07100f] focus-visible:outline-none disabled:cursor-wait disabled:opacity-60"
+              aria-disabled={isRefreshing}
+              className="mt-5 inline-flex min-h-10 w-full items-center justify-center rounded-xl border border-cyan-300/20 bg-cyan-300/[0.07] px-4 text-sm font-semibold text-cyan-100 transition hover:border-cyan-300/35 hover:bg-cyan-300/[0.11] focus-visible:ring-2 focus-visible:ring-cyan-300/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#07100f] focus-visible:outline-none aria-disabled:cursor-wait aria-disabled:opacity-60"
             >
               {isRefreshing ? "Checking endpoints…" : "Check again"}
             </button>
