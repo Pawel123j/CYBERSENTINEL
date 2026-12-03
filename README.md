@@ -100,6 +100,9 @@ Expected behavior:
   check; it returns HTTP 503 without exposing connection details when the
   database is unavailable.
 - The frontend reports the real API status rather than simulated SOC data.
+  A check is shown as available only when its endpoint answers HTTP 2xx with
+  the documented state (`"status": "ok"` for `live`, `"status": "ready"` for
+  `ready`); any other body is shown as unavailable.
 
 Run backend tests and static checks from an isolated Python 3.12 environment:
 
@@ -120,6 +123,7 @@ Push-Location frontend
 pnpm install --frozen-lockfile
 pnpm lint
 pnpm typecheck
+pnpm test
 pnpm build
 Pop-Location
 ```

@@ -7,6 +7,7 @@ import {
   fetchHealth,
   HealthEndpointError,
   type HealthResponse,
+  type HealthStatus,
 } from "./api/health";
 
 const REFRESH_INTERVAL_MS = 15_000;
@@ -21,16 +22,23 @@ interface HealthCardProps {
 
 const checkContent: Record<
   CheckKind,
-  { title: string; endpoint: string; description: string }
+  {
+    title: string;
+    endpoint: string;
+    expectedStatus: HealthStatus;
+    description: string;
+  }
 > = {
   live: {
     title: "Backend liveness",
     endpoint: "/api/health/live",
+    expectedStatus: "ok",
     description: "Confirms that the API process can answer an HTTP request.",
   },
   ready: {
     title: "Service readiness",
     endpoint: "/api/health/ready",
+    expectedStatus: "ready",
     description:
       "Confirms that the API reports itself ready to serve application traffic.",
   },
@@ -221,12 +229,22 @@ function getFoundationState(
 export default function App() {
   const liveQuery = useQuery({
     queryKey: ["health", "live"],
-    queryFn: ({ signal }) => fetchHealth(checkContent.live.endpoint, signal),
+    queryFn: ({ signal }) =>
+      fetchHealth(
+        checkContent.live.endpoint,
+        signal,
+        checkContent.live.expectedStatus
+      ),
     refetchInterval: REFRESH_INTERVAL_MS,
   });
   const readyQuery = useQuery({
     queryKey: ["health", "ready"],
-    queryFn: ({ signal }) => fetchHealth(checkContent.ready.endpoint, signal),
+    queryFn: ({ signal }) =>
+      fetchHealth(
+        checkContent.ready.endpoint,
+        signal,
+        checkContent.ready.expectedStatus
+      ),
     refetchInterval: REFRESH_INTERVAL_MS,
   });
   const foundation = getFoundationState(liveQuery, readyQuery);
