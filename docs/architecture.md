@@ -86,7 +86,9 @@ small stable payload.
 ### `GET /api/health/ready`
 
 Readiness executes a bounded, non-mutating database connectivity check such as
-`SELECT 1`.
+`SELECT 1`. The answer arrives within 3 seconds even when the database freezes
+while holding a pooled connection; closing that connection finishes in the
+background instead of delaying the response.
 
 - HTTP 200 means the API and PostgreSQL are ready.
 - HTTP 503 means a dependency is unavailable.

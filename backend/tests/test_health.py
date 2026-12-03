@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -150,6 +151,39 @@ def test_readiness_timeout_is_bounded_and_sanitized(
     assert response.json() == {"detail": "Service is not ready"}
     assert response.headers["retry-after"] == "5"
     execute.assert_awaited_once()
+
+
+def test_readiness_stays_bounded_when_connection_cleanup_hangs(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A frozen server: the query times out and closing the pooled connection hangs too."""
+
+    async def frozen_query(*_: object) -> None:
+        await asyncio.sleep(10)
+
+    async def frozen_cleanup(*_: object) -> bool:
+        # Driver close waits for the server; one cancellation does not stop it.
+        await asyncio.shield(asyncio.sleep(2))
+        return False
+
+    probe_engine, execute = create_probe_engine()
+    execute.side_effect = frozen_query
+    cast(MagicMock, probe_engine).connect.return_value.__aexit__ = AsyncMock(
+        side_effect=frozen_cleanup
+    )
+    override_engine(app, probe_engine)
+    monkeypatch.setattr(health, "READINESS_TIMEOUT_SECONDS", 0.05)
+
+    with TestClient(app) as client:
+        started = time.monotonic()
+        response = client.get("/api/health/ready")
+        elapsed = time.monotonic() - started
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Service is not ready"}
+    assert response.headers["retry-after"] == "5"
+    assert elapsed < 1.0
 
 
 def test_lifespan_disposes_database_engine(

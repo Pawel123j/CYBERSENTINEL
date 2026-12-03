@@ -18,6 +18,35 @@ router = APIRouter(prefix="/health", tags=["health"])
 READINESS_TIMEOUT_SECONDS = 3.0
 
 
+# Checks that outlived the deadline keep a strong reference until their
+# cleanup finishes; asyncio itself only holds weak references to tasks.
+_abandoned_checks: set[asyncio.Future[None]] = set()
+
+
+async def _select_one(engine: AsyncEngine) -> None:
+    async with engine.connect() as connection:
+        await connection.execute(text("SELECT 1"))
+
+
+def _abandon(check: asyncio.Future[None]) -> None:
+    """Cancel a late check without waiting for it.
+
+    Cancelling a pooled asyncpg connection makes the pool close it, and that
+    close waits for the server. A frozen server never answers, so awaiting it
+    would hold the response past the readiness bound.
+    """
+
+    check.cancel()
+    _abandoned_checks.add(check)
+    check.add_done_callback(_forget)
+
+
+def _forget(check: asyncio.Future[None]) -> None:
+    _abandoned_checks.discard(check)
+    if not check.cancelled():
+        check.exception()  # retrieve it so asyncio does not log it as unhandled
+
+
 class HealthResponse(BaseModel):
     """Stable response schema shared by health endpoints."""
 
@@ -43,10 +72,13 @@ async def readiness(
 ) -> HealthResponse:
     """Confirm that the API can execute a query against PostgreSQL."""
 
+    check = asyncio.ensure_future(_select_one(engine))
     try:
-        async with asyncio.timeout(READINESS_TIMEOUT_SECONDS):
-            async with engine.connect() as connection:
-                await connection.execute(text("SELECT 1"))
+        done, _ = await asyncio.wait({check}, timeout=READINESS_TIMEOUT_SECONDS)
+        if not done:
+            _abandon(check)
+            raise TimeoutError
+        check.result()
     except Exception as error:
         # The class tells operators refused/timeout/auth/missing-database apart;
         # the message is never logged because it can carry host, user or database.
