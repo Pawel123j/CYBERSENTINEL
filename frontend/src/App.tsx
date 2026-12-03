@@ -251,6 +251,12 @@ export default function App() {
   const isRefreshing = liveQuery.isFetching || readyQuery.isFetching;
 
   const refreshHealth = () => {
+    // aria-disabled instead of disabled keeps keyboard focus on the button
+    // during the 15 s auto-refresh, so the click must be ignored here.
+    if (isRefreshing) {
+      return;
+    }
+
     void Promise.all([liveQuery.refetch(), readyQuery.refetch()]);
   };
 
@@ -319,8 +325,8 @@ export default function App() {
             <button
               type="button"
               onClick={refreshHealth}
-              disabled={isRefreshing}
-              className="mt-5 inline-flex min-h-10 w-full items-center justify-center rounded-xl border border-cyan-300/20 bg-cyan-300/[0.07] px-4 text-sm font-semibold text-cyan-100 transition hover:border-cyan-300/35 hover:bg-cyan-300/[0.11] focus-visible:ring-2 focus-visible:ring-cyan-300/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#07100f] focus-visible:outline-none disabled:cursor-wait disabled:opacity-60"
+              aria-disabled={isRefreshing}
+              className="mt-5 inline-flex min-h-10 w-full items-center justify-center rounded-xl border border-cyan-300/20 bg-cyan-300/[0.07] px-4 text-sm font-semibold text-cyan-100 transition hover:border-cyan-300/35 hover:bg-cyan-300/[0.11] focus-visible:ring-2 focus-visible:ring-cyan-300/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#07100f] focus-visible:outline-none aria-disabled:cursor-wait aria-disabled:opacity-60"
             >
               {isRefreshing ? "Checking endpoints…" : "Check again"}
             </button>
