@@ -91,8 +91,11 @@ Readiness executes a bounded, non-mutating database connectivity check such as
 - HTTP 200 means the API and PostgreSQL are ready.
 - HTTP 503 means a dependency is unavailable.
 - The response contains only normalized check states.
-- Full diagnostic exceptions may be logged safely, but credentials, tokens,
-  passwords, and complete connection strings must be redacted.
+- A failed check logs one warning with the exception class only, for example
+  `ConnectionRefusedError`, `TimeoutError`, `InvalidPasswordError`, or
+  `InvalidCatalogNameError`. Exception messages and tracebacks are not logged:
+  they can contain the host, port, user, or database name. Credentials, tokens,
+  passwords, and connection strings must never be logged.
 
 The backend container health check uses readiness so dependent containers are
 not reported healthy before the database path works. Liveness remains

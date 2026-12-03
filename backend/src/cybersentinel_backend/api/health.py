@@ -47,8 +47,10 @@ async def readiness(
         async with asyncio.timeout(READINESS_TIMEOUT_SECONDS):
             async with engine.connect() as connection:
                 await connection.execute(text("SELECT 1"))
-    except Exception:
-        logger.warning("Database readiness check failed")
+    except Exception as error:
+        # The class tells operators refused/timeout/auth/missing-database apart;
+        # the message is never logged because it can carry host, user or database.
+        logger.warning("Database readiness check failed: %s", type(error).__name__)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Service is not ready",
