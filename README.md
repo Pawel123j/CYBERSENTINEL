@@ -218,6 +218,9 @@ that their future features are available.
 - Host-facing development ports bind to loopback by default.
 - Health responses expose state only, never credentials, DSNs, or raw database
   exceptions.
+- A missing or invalid backend setting stops startup with an error that names
+  the variable (for example `POSTGRES_HOST  Field required`) but never echoes
+  any configured value.
 - Frontend build-time variables are treated as public and must never contain
   secrets.
 
