@@ -152,7 +152,7 @@ python3.12 -m venv .venv
 (cd backend && ../.venv/bin/python -m pytest && ../.venv/bin/python -m ruff check . && ../.venv/bin/python -m mypy)
 .venv/bin/python -m pytest tests/test_foundation_configuration.py
 .venv/bin/python -m ruff check tests
-(cd frontend && pnpm install --frozen-lockfile && pnpm lint && pnpm typecheck && pnpm build)
+(cd frontend && pnpm install --frozen-lockfile && pnpm lint && pnpm typecheck && pnpm test && pnpm build)
 ```
 
 The shortest first check of the health contract needs neither Docker nor
