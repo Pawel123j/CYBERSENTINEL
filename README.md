@@ -128,6 +128,12 @@ pnpm build
 Pop-Location
 ```
 
+`pnpm dev` (port 5173) and `pnpm preview` of a production build (port 4173)
+both proxy `/api` to `VITE_API_PROXY_TARGET`, falling back to
+`http://localhost:8000` when the variable is unset or empty. Point it at a
+backend on another port, for example
+`VITE_API_PROXY_TARGET=http://127.0.0.1:8001 pnpm dev`.
+
 Run the repository-level security and configuration checks:
 
 ```powershell
