@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from cybersentinel_backend import __version__
+from cybersentinel_backend.api.events import router as events_router
 from cybersentinel_backend.api.health import router as health_router
 from cybersentinel_backend.config import Settings, get_settings
 from cybersentinel_backend.database import create_database_engine
@@ -40,4 +41,5 @@ def create_app(
         lifespan=lifespan,
     )
     application.include_router(health_router, prefix="/api")
+    application.include_router(events_router, prefix="/api")
     return application

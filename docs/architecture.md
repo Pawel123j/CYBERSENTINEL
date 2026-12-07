@@ -2,10 +2,13 @@
 
 ## Scope
 
-This document describes the Stage 1 foundation. It deliberately excludes
-authentication, users, devices, events, alerts, agent ingestion, detection
-rules, and all monitoring collectors. Those capabilities are introduced only
-after their stage-specific models, tests, and security controls exist.
+This document describes the Stage 1 foundation and the first event flow:
+`devices` and `events` tables created by Alembic, token-protected ingestion
+at `POST /api/events`, and the dashboard read path `GET /api/events`. It
+deliberately excludes user authentication, alerts, agent enrollment,
+detection rules, and all monitoring collectors. Those capabilities are
+introduced only after their stage-specific models, tests, and security
+controls exist.
 
 ## Design goals
 
@@ -51,9 +54,11 @@ environment variables and validated at startup. Its Stage 1 database adapter
 uses SQLAlchemy 2 with the asynchronous PostgreSQL driver and performs only a
 non-mutating readiness query.
 
-The application does not create tables automatically. Database models and
-Alembic migrations are owned by Stage 2, which prevents development startup
-logic from becoming an undocumented migration mechanism.
+The application itself never creates tables. Schema changes are Alembic
+revisions under `cybersentinel_backend/migrations`, applied by
+`python -m cybersentinel_backend.migrate`, which the backend container runs
+before starting Uvicorn. The database URL is handed to Alembic as an object,
+so the password never appears in an ini file, a command line, or a log.
 
 ### Frontend
 

@@ -44,6 +44,7 @@ function renderPanel(refreshing: boolean): string {
     checkedAt: "2026-01-01T00:00:00.000Z",
     payload: { status: "ready", version: "0.1.0" },
   });
+  client.setQueryData(["events"], []);
   if (refreshing) {
     client.getQueryCache().find({ queryKey: ["health", "ready"] })?.setState({
       fetchStatus: "fetching",

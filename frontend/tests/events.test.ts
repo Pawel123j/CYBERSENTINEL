@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
+import { after, afterEach, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement, type ComponentType } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer, type ViteDevServer } from "vite";
+
+import {
+  EventsEndpointError,
+  fetchEvents,
+  InvalidEventsPayloadError,
+  parseEvents,
+  type DeviceEvent,
+} from "../src/api/events.ts";
+
+const FRONTEND = join(dirname(fileURLToPath(import.meta.url)), "..");
+const originalFetch = globalThis.fetch;
+
+const storedEvent: DeviceEvent = {
+  id: "3f0c3a51-5a0e-4c38-9a59-2f1b8f8b8c01",
+  hostname: "lab-synthetic-01",
+  platform: "linux",
+  event_id: "synthetic-0001",
+  event_type: "auth.login_failed",
+  severity: "low",
+  message: "Synthetic: failed SSH login for user demo from 192.0.2.10",
+  occurred_at: "2026-01-01T08:00:00Z",
+  received_at: "2026-12-07T20:40:00.123456Z",
+  synthetic: true,
+};
+
+let server: ViteDevServer;
+let App: ComponentType;
+
+before(async () => {
+  server = await createServer({
+    configFile: join(FRONTEND, "vite.config.ts"),
+    root: FRONTEND,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true, hmr: false },
+  });
+  ({ default: App } = await server.ssrLoadModule("/src/App.tsx"));
+});
+
+after(async () => {
+  await server.close();
+});
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
+
+function renderWithEvents(events: DeviceEvent[] | Error): string {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false, retryOnMount: false } },
+  });
+  if (events instanceof Error) {
+    client.getQueryCache().build(client, { queryKey: ["events"] }).setState({
+      status: "error",
+      error: events,
+      fetchStatus: "idle",
+    });
+  } else {
+    client.setQueryData(["events"], events);
+  }
+
+  return renderToStaticMarkup(
+    createElement(QueryClientProvider, { client }, createElement(App))
+  );
+}
+
+describe("parseEvents", () => {
+  it("accepts the documented list contract", () => {
+    assert.deepEqual(parseEvents({ events: [storedEvent] }), [storedEvent]);
+  });
+
+  for (const [label, payload] of [
+    ["a missing events array", {}],
+    ["an unknown severity", { events: [{ ...storedEvent, severity: "urgent" }] }],
+    ["a non-boolean synthetic flag", { events: [{ ...storedEvent, synthetic: "yes" }] }],
+    ["an unparseable timestamp", { events: [{ ...storedEvent, occurred_at: "soon" }] }],
+  ] as const) {
+    it(`rejects ${label}`, () => {
+      assert.throws(() => parseEvents(payload), InvalidEventsPayloadError);
+    });
+  }
+});
+
+describe("fetchEvents", () => {
+  it("reads events from the real API path", async () => {
+    let requested = "";
+    globalThis.fetch = async (input) => {
+      requested = String(input);
+      return new Response(JSON.stringify({ events: [storedEvent] }), { status: 200 });
+    };
+
+    const events = await fetchEvents(new AbortController().signal);
+
+    assert.equal(requested, "/api/events?limit=20");
+    assert.deepEqual(events, [storedEvent]);
+  });
+
+  it("reports a store outage as an endpoint error", async () => {
+    globalThis.fetch = async () =>
+      new Response('{"detail":"Event store is unavailable"}', { status: 503 });
+
+    await assert.rejects(
+      fetchEvents(new AbortController().signal),
+      (error: unknown) => error instanceof EventsEndpointError && error.statusCode === 503
+    );
+  });
+});
+
+describe("events panel", () => {
+  it("shows a stored event with its device and a synthetic label", () => {
+    const markup = renderWithEvents([storedEvent]);
+
+    assert.match(markup, /Recent device events/);
+    assert.match(markup, /data-event-id="synthetic-0001"/);
+    assert.match(markup, /lab-synthetic-01/);
+    assert.match(markup, /failed SSH login for user demo from 192\.0\.2\.10/);
+    assert.match(markup, />Synthetic</);
+    assert.match(markup, />low</);
+  });
+
+  it("explains how to send the first event when the store is empty", () => {
+    const markup = renderWithEvents([]);
+
+    assert.match(markup, /No events have been received yet/);
+    assert.match(markup, /scripts\/send_synthetic_event\.py/);
+    assert.doesNotMatch(markup, /data-event-id=/);
+  });
+
+  it("reports an unavailable event store instead of an empty list", () => {
+    const markup = renderWithEvents(new EventsEndpointError(503));
+
+    assert.match(markup, /The event store is unavailable/);
+    assert.doesNotMatch(markup, /No events have been received yet/);
+  });
+});

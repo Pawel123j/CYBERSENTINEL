@@ -4,10 +4,11 @@ CyberSentinel is a defensive, cross-platform threat detection and security
 monitoring project for systems that you own or are authorized to monitor. It
 is being built as a staged Blue Team and SOC portfolio project.
 
-> **Current status:** v0.1.0, Stage 1 — Project Foundation. The repository
-> currently provides the application skeleton, health reporting, and the
-> containerized development stack. Threat collection, detection, alerting,
-> authentication, and incident workflows are not part of this stage.
+> **Current status:** v0.1.0, Stage 1 — Project Foundation, plus the first
+> end-to-end event flow: Alembic migrations for devices and events, one
+> token-protected ingestion endpoint, and a dashboard panel that reads stored
+> events from the API. Collectors, detection, alerting, user authentication,
+> and incident workflows are not implemented yet.
 
 ## Stage 1 capabilities
 
@@ -82,6 +83,49 @@ docker compose down
 Running `docker compose down --volumes` also deletes the local PostgreSQL
 volume and all data stored in it.
 
+## First event flow
+
+This path proves the smallest complete loop: an empty database is migrated, a
+synthetic device event is ingested through the real API, and the dashboard
+reads it back from PostgreSQL after a browser refresh.
+
+1. Put an ingest token in `.env` (at least 32 characters), for example the
+   output of `openssl rand -hex 32`, as `CYBERSENTINEL_INGEST_TOKEN=...`.
+   Without it, `POST /api/events` answers 503 and stores nothing.
+2. Start the stack with `docker compose up --build --wait`. The backend
+   container runs `python -m cybersentinel_backend.migrate` (Alembic
+   `upgrade head`) before the API starts, so a fresh volume gets the
+   `devices` and `events` tables automatically.
+3. Send the synthetic event (Python 3.12+, standard library only):
+
+   ```bash
+   export CYBERSENTINEL_INGEST_TOKEN=...   # the same value as in .env
+   python scripts/send_synthetic_event.py  # HTTP 201 stored
+   python scripts/send_synthetic_event.py  # HTTP 200 already stored (replay)
+   ```
+
+4. Open <http://127.0.0.1:3000> and reload the page. "Recent device events"
+   lists `lab-synthetic-01` with a **Synthetic** label. The panel reads
+   `GET /api/events`; nothing is held in the browser.
+
+API contract:
+
+- `POST /api/events` needs the `X-CyberSentinel-Ingest-Token` header. The body
+  is `{"device": {"hostname", "platform"}, "event": {"event_id", "event_type",
+  "severity", "occurred_at", "message", "synthetic"}}`; unknown fields,
+  timestamps without a time zone, and unknown severities are rejected with
+  422. The pair of hostname and `event_id` is an idempotency key: a resend
+  returns the stored event with 200, and reusing the id with different
+  content returns 409.
+- `GET /api/events?limit=1..100` returns the newest received events first.
+  When PostgreSQL is down, both endpoints return 503 `Event store is
+  unavailable` without connection details.
+
+Limits of this step: the ingest token is one shared secret until per-agent
+enrollment (Stage 4), and `GET /api/events` has no user authentication until
+Stage 3, so the API port stays bound to loopback. The `users` and `alerts`
+tables of Stage 2 are not created yet.
+
 ## Validation
 
 After creating `.env`, validate the rendered Compose configuration before
@@ -106,7 +150,10 @@ Expected behavior:
   A request that gets no answer within 5 seconds, or a proxy 502/504, is shown
   as unavailable too, so a hung backend is never reported as healthy.
 
-Run backend tests and static checks from an isolated Python 3.12 environment:
+Run backend tests and static checks from an isolated Python 3.12 environment.
+The migration and event-flow tests in `backend/tests/test_event_store_postgres.py`
+run only with `CYBERSENTINEL_TEST_DATABASE=1` and the `POSTGRES_*` variables
+of a disposable database, because they drop and recreate its `public` schema:
 
 ```powershell
 py -3.12 -m venv .venv
@@ -237,9 +284,10 @@ It is skipped unless explicitly enabled for a running stack.
 backend/             FastAPI service
 frontend/            React and Vite application
 agent/               Reserved for the Stage 4 endpoint agent
+backend/src/cybersentinel_backend/migrations/  Alembic migrations
 docker/              Shared container assets when they become necessary
 docs/                 Architecture and implementation documentation
-scripts/              Cross-project operational scripts
+scripts/              Operational scripts (synthetic event sender)
 tests/                Repository configuration and cross-service tests
 .github/workflows/    CI workflows introduced in Stage 24
 docker-compose.yml    Local three-service stack
