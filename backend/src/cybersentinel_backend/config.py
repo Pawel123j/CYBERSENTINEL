@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -25,6 +25,22 @@ class Settings(BaseSettings):
     postgres_db: str = Field(min_length=1, validation_alias="POSTGRES_DB")
     postgres_user: str = Field(min_length=1, validation_alias="POSTGRES_USER")
     postgres_password: SecretStr = Field(min_length=1, validation_alias="POSTGRES_PASSWORD")
+    # Shared secret that event producers send in the X-CyberSentinel-Ingest-Token
+    # header. Unset or empty disables ingestion; it is replaced by per-agent
+    # credentials in Stage 4.
+    ingest_token: SecretStr | None = Field(
+        default=None,
+        min_length=32,
+        validation_alias="CYBERSENTINEL_INGEST_TOKEN",
+    )
+
+    @field_validator("ingest_token", mode="before")
+    @classmethod
+    def _empty_token_disables_ingestion(cls, value: object) -> object:
+        # Compose passes ${CYBERSENTINEL_INGEST_TOKEN:-} as an empty string when unset.
+        if isinstance(value, str) and value == "":
+            return None
+        return value
 
     @property
     def database_url(self) -> URL:

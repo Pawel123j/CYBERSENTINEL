@@ -36,6 +36,8 @@ services:
       POSTGRES_DB: "${POSTGRES_DB:-cybersentinel}"
       POSTGRES_USER: "${POSTGRES_USER:-cybersentinel}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting CyberSentinel}"
+      # Optional. Empty disables event ingestion; at least 32 characters when set.
+      CYBERSENTINEL_INGEST_TOKEN: "${CYBERSENTINEL_INGEST_TOKEN:-}"
     depends_on:
       postgres:
         condition: service_healthy

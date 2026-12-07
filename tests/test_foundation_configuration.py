@@ -142,3 +142,22 @@ def test_nginx_api_proxy_has_priority_and_refreshes_docker_dns() -> None:
     assert "resolver 127.0.0.11" in nginx_config
     assert "location ^~ /api/" in nginx_config
     assert "proxy_pass $backend_origin$request_uri;" in nginx_config
+
+
+def test_ingest_token_is_optional_and_has_no_committed_value() -> None:
+    compose = load_compose()
+    services = compose["services"]
+    assert isinstance(services, dict)
+    backend = services["backend"]
+    assert isinstance(backend, dict)
+    environment = backend["environment"]
+    assert isinstance(environment, dict)
+
+    assert environment["CYBERSENTINEL_INGEST_TOKEN"] == "${CYBERSENTINEL_INGEST_TOKEN:-}"
+    assert "CYBERSENTINEL_INGEST_TOKEN=" in read_lines(PROJECT_ROOT / ".env.example")
+
+
+def test_backend_container_applies_migrations_before_serving() -> None:
+    dockerfile = (PROJECT_ROOT / "backend" / "Dockerfile").read_text(encoding="utf-8")
+
+    assert "python -m cybersentinel_backend.migrate && exec uvicorn" in dockerfile

@@ -16,6 +16,19 @@ jobs:
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # Disposable database for the migration and event-flow tests.
+      postgres:
+        image: postgres:16.15-alpine3.24
+        env:
+          POSTGRES_DB: cybersentinel_test
+          POSTGRES_USER: cybersentinel_test
+          POSTGRES_PASSWORD: ci-only-disposable-password
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cybersentinel_test -d cybersentinel_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,9 +44,16 @@ jobs:
       - name: Mypy (strict)
         working-directory: backend
         run: mypy
-      - name: Backend unit tests
+      - name: Backend tests, including migrations from an empty PostgreSQL database
         working-directory: backend
-        run: pytest -q
+        env:
+          CYBERSENTINEL_TEST_DATABASE: "1"
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: "5432"
+          POSTGRES_DB: cybersentinel_test
+          POSTGRES_USER: cybersentinel_test
+          POSTGRES_PASSWORD: ci-only-disposable-password
+        run: pytest -q -ra
       - name: Repository security invariants
         run: pytest -q tests/test_foundation_configuration.py
       - name: Dependency audit
@@ -44,6 +64,7 @@ jobs:
           CYBERSENTINEL_RUN_STACK_TESTS: "1"
         run: |
           export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          export CYBERSENTINEL_INGEST_TOKEN="$(openssl rand -hex 32)"
           trap 'docker compose down --volumes' EXIT
           docker compose up --build --wait --wait-timeout 180
           pytest -q tests/integration

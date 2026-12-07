@@ -9,6 +9,8 @@ import {
   type HealthResponse,
   type HealthStatus,
 } from "./api/health";
+import { fetchEvents } from "./api/events";
+import { EventsPanel } from "./EventsPanel";
 
 const REFRESH_INTERVAL_MS = 15_000;
 
@@ -235,8 +237,14 @@ export default function App() {
       ),
     refetchInterval: REFRESH_INTERVAL_MS,
   });
+  const eventsQuery = useQuery({
+    queryKey: ["events"],
+    queryFn: ({ signal }) => fetchEvents(signal),
+    refetchInterval: REFRESH_INTERVAL_MS,
+  });
   const foundation = getFoundationState(liveQuery, readyQuery);
-  const isRefreshing = liveQuery.isFetching || readyQuery.isFetching;
+  const isRefreshing =
+    liveQuery.isFetching || readyQuery.isFetching || eventsQuery.isFetching;
 
   const refreshHealth = () => {
     // aria-disabled instead of disabled keeps keyboard focus on the button
@@ -245,7 +253,11 @@ export default function App() {
       return;
     }
 
-    void Promise.all([liveQuery.refetch(), readyQuery.refetch()]);
+    void Promise.all([
+      liveQuery.refetch(),
+      readyQuery.refetch(),
+      eventsQuery.refetch(),
+    ]);
   };
 
   return (
@@ -272,7 +284,7 @@ export default function App() {
           </div>
 
           <span className="rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 font-mono text-[0.66rem] tracking-[0.13em] text-slate-400 uppercase">
-            Stage 01 · v0.1.0
+            First event flow · v0.1.0
           </span>
         </div>
       </header>
@@ -287,8 +299,9 @@ export default function App() {
               A clear signal before the security data arrives.
             </h1>
             <p className="mt-5 max-w-2xl text-base leading-7 text-slate-400 sm:text-lg">
-              This first operational surface reports only the backend health
-              contracts. No demo alerts, device totals, or invented risk scores.
+              This operational surface reports the backend health contracts and
+              the device events stored by the API. No demo alerts, device totals,
+              or invented risk scores.
             </p>
           </div>
 
@@ -328,6 +341,8 @@ export default function App() {
           <HealthCard kind="live" query={liveQuery} />
           <HealthCard kind="ready" query={readyQuery} />
         </section>
+
+        <EventsPanel query={eventsQuery} />
 
         <section className="mt-6 rounded-2xl border border-white/[0.07] bg-black/15 px-5 py-5 sm:flex sm:items-start sm:justify-between sm:gap-10 sm:px-6">
           <div>

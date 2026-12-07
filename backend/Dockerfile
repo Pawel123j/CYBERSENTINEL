@@ -17,4 +17,5 @@ USER 10001:10001
 
 EXPOSE 8000
 
-CMD ["uvicorn", "cybersentinel_backend.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+# Apply pending Alembic migrations, then replace the shell with the API process.
+CMD ["sh", "-c", "python -m cybersentinel_backend.migrate && exec uvicorn cybersentinel_backend.main:create_app --factory --host 0.0.0.0 --port 8000"]

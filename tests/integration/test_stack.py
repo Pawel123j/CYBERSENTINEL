@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from http.client import HTTPConnection
 from pathlib import Path
@@ -20,6 +21,7 @@ EXPECT_DATABASE_UNAVAILABLE = (
 FRONTEND_URL = os.getenv("CYBERSENTINEL_FRONTEND_URL", "http://127.0.0.1:3000")
 BACKEND_URL = os.getenv("CYBERSENTINEL_BACKEND_URL", "http://127.0.0.1:8000")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+INGEST_TOKEN = os.getenv("CYBERSENTINEL_INGEST_TOKEN", "")
 
 SECURITY_HEADERS = {
     "x-content-type-options": "nosniff",
@@ -279,3 +281,62 @@ def test_postgres_has_no_published_host_port() -> None:
     port_bindings = json.loads(inspect_result.stdout)
     assert isinstance(port_bindings, dict)
     assert port_bindings.get("5432/tcp") is None
+
+
+@requires_healthy_database
+@pytest.mark.skipif(not INGEST_TOKEN, reason="set CYBERSENTINEL_INGEST_TOKEN for the stack")
+def test_synthetic_event_round_trip_through_the_documented_script() -> None:
+    """Migrated schema, authenticated ingestion, and the dashboard read path."""
+
+    command = [sys.executable, str(PROJECT_ROOT / "scripts" / "send_synthetic_event.py")]
+    command += ["--api", BACKEND_URL, "--event-id", "stack-test-0001"]
+    first = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+    replay = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert first.stdout.startswith(("HTTP 201", "HTTP 200"))
+    assert replay.returncode == 0, replay.stdout + replay.stderr
+    assert replay.stdout.startswith("HTTP 200 already stored")
+    stored = json.loads(first.stdout.splitlines()[1])
+
+    # The browser reads through Nginx; two reads stand in for a page refresh.
+    for _ in range(2):
+        response = fetch(f"{FRONTEND_URL}/api/events?limit=100")
+        assert response.status == 200
+        events = json.loads(response.body)["events"]
+        matching = [event for event in events if event["event_id"] == "stack-test-0001"]
+        assert matching == [stored]
+        assert matching[0]["synthetic"] is True
+
+
+@requires_healthy_database
+def test_event_ingestion_rejects_requests_without_a_token() -> None:
+    parsed = urlsplit(BACKEND_URL)
+    connection = HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+    try:
+        connection.request(
+            "POST", "/api/events", body=b"{}", headers={"Content-Type": "application/json"}
+        )
+        response = connection.getresponse()
+        status = response.status
+        response.read()
+    finally:
+        connection.close()
+
+    # 503 when the stack runs with ingestion disabled, 401 when a token is configured.
+    assert status == (401 if INGEST_TOKEN else 503)
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [BACKEND_URL, FRONTEND_URL],
+    ids=["direct-backend", "frontend-proxy"],
+)
+@requires_database_outage
+def test_event_list_reports_store_outage_without_details(base_url: str) -> None:
+    response = fetch(f"{base_url}/api/events")
+
+    assert response.status == 503
+    assert json.loads(response.body) == {"detail": "Event store is unavailable"}
+    for forbidden_fragment in (b"traceback", b"asyncpg", b"postgres", b"password"):
+        assert forbidden_fragment not in response.body.lower()
