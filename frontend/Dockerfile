@@ -19,11 +19,18 @@ COPY --chown=node:node . .
 
 RUN pnpm build
 
-FROM nginxinc/nginx-unprivileged:1.30.4-alpine3.24 AS runtime
+FROM nginx:alpine@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb AS runtime
+# Keep the signed Alpine packages at or above the tested patch levels.
+RUN apk add --no-cache --upgrade \
+    'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' \
+    'ssl_client>=1.37.0-r32' 'zlib>=1.4-r0'
 
-COPY --chown=nginx:nginx nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build --chown=nginx:nginx /app/dist /usr/share/nginx/html
+COPY --chmod=0644 nginx-runtime.conf /etc/nginx/nginx.conf
+COPY --chmod=0644 nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/dist /usr/share/nginx/html
 
-USER nginx
-
+USER nginx:nginx
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD wget -Y off -q -O /dev/null http://127.0.0.1:8080/ || exit 1
+ENTRYPOINT ["nginx", "-g", "daemon off;"]
