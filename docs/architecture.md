@@ -4,7 +4,7 @@
 
 This document describes the Stage 1 foundation and the first event flow:
 `devices` and `events` tables created by Alembic, token-protected ingestion
-at `POST /api/events`, and the dashboard read path `GET /api/events`. It
+at `POST /api/events`, and the dashboard read path `GET /api/events` protected by an independent reader token. It
 deliberately excludes user authentication, alerts, agent enrollment,
 detection rules, and all monitoring collectors. Those capabilities are
 introduced only after their stage-specific models, tests, and security

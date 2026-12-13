@@ -64,6 +64,7 @@ jobs:
           CYBERSENTINEL_RUN_STACK_TESTS: "1"
         run: |
           export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          export CYBERSENTINEL_READ_TOKEN="$(openssl rand -hex 32)"
           export CYBERSENTINEL_INGEST_TOKEN="$(openssl rand -hex 32)"
           trap 'docker compose down --volumes' EXIT
           docker compose up --build --wait --wait-timeout 180

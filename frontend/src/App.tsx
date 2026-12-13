@@ -1,7 +1,10 @@
 import {
   useQuery,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
+
+import { useState } from "react";
 
 import {
   describeHealthError,
@@ -237,9 +240,13 @@ export default function App() {
       ),
     refetchInterval: REFRESH_INTERVAL_MS,
   });
+  const [readToken, setReadToken] = useState("");
+  const queryClient = useQueryClient();
   const eventsQuery = useQuery({
+    enabled: Boolean(readToken),
+    gcTime: 0,
     queryKey: ["events"],
-    queryFn: ({ signal }) => fetchEvents(signal),
+    queryFn: ({ signal }) => fetchEvents(signal, readToken),
     refetchInterval: REFRESH_INTERVAL_MS,
   });
   const foundation = getFoundationState(liveQuery, readyQuery);
@@ -256,7 +263,7 @@ export default function App() {
     void Promise.all([
       liveQuery.refetch(),
       readyQuery.refetch(),
-      eventsQuery.refetch(),
+      readToken ? eventsQuery.refetch() : undefined,
     ]);
   };
 
@@ -342,7 +349,43 @@ export default function App() {
           <HealthCard kind="ready" query={readyQuery} />
         </section>
 
-        <EventsPanel query={eventsQuery} />
+        {readToken ? (
+          <>
+            <button
+              type="button"
+              className="mt-5 text-sm text-cyan-200 underline"
+              onClick={() => {
+                setReadToken("");
+                queryClient.removeQueries({ queryKey: ["events"] });
+              }}
+            >
+              Lock events
+            </button>
+            <EventsPanel query={eventsQuery} />
+          </>
+        ) : (
+          <form
+            className="mt-6 flex flex-wrap items-center gap-3 text-sm text-slate-200"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const value = new FormData(form).get("reader");
+              if (typeof value === "string" && value.trim()) setReadToken(value.trim());
+              form.reset();
+            }}
+          >
+            <label htmlFor="reader">Event read token</label>
+            <input
+              id="reader"
+              name="reader"
+              className="rounded border border-slate-600 bg-slate-950 p-2"
+              type="password"
+              autoComplete="off"
+              required
+            />
+            <button className="text-cyan-200 underline" type="submit">Show events</button>
+          </form>
+        )}
 
         <section className="mt-6 rounded-2xl border border-white/[0.07] bg-black/15 px-5 py-5 sm:flex sm:items-start sm:justify-between sm:gap-10 sm:px-6">
           <div>

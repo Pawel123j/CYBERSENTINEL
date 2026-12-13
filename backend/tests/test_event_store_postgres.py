@@ -27,12 +27,13 @@ pytestmark = pytest.mark.skipif(
     reason="set CYBERSENTINEL_TEST_DATABASE=1 and POSTGRES_* for a disposable database",
 )
 
+READ_HEADERS = {"X-CyberSentinel-Read-Token": "r" * 40}
 TOKEN = "integration-test-ingest-token-0123456789"  # noqa: S105 - synthetic
 
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(CYBERSENTINEL_INGEST_TOKEN=TOKEN)
+    return Settings(CYBERSENTINEL_INGEST_TOKEN=TOKEN, CYBERSENTINEL_READ_TOKEN="r" * 40)
 
 
 async def _with_connection(settings: Settings, statements: list[str]) -> None:
@@ -81,7 +82,10 @@ def ingest(client: TestClient, **event_overrides: object) -> Response:
     event.update(event_overrides)
     return client.post(
         "/api/events",
-        json={"device": {"hostname": "lab-synthetic-01", "platform": "linux"}, "event": event},
+        json={
+            "device": {"hostname": "lab-synthetic-01", "platform": "linux"},
+            "event": event,
+        },
         headers={"X-CyberSentinel-Ingest-Token": TOKEN},
     )
 
@@ -106,11 +110,15 @@ def test_migrations_upgrade_from_empty_database_and_match_models(
     assert versions == ["0001"]
 
 
-def test_ingested_event_is_read_back_by_a_fresh_application(empty_database: Settings) -> None:
+def test_ingested_event_is_read_back_by_a_fresh_application(
+    empty_database: Settings,
+) -> None:
     migrate.upgrade(empty_database)
 
     with TestClient(create_app(settings=empty_database)) as client:
-        assert client.get("/api/events").json() == {"events": []}
+        response = client.get("/api/events", headers=READ_HEADERS)
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.json() == {"events": []}
         created = ingest(client)
         replayed = ingest(client)
         conflicting = ingest(client, message="Different content for the same id")
@@ -123,7 +131,7 @@ def test_ingested_event_is_read_back_by_a_fresh_application(empty_database: Sett
     # A new application instance has its own engine and pool: what it reads
     # comes from PostgreSQL, as after a browser refresh or an API restart.
     with TestClient(create_app(settings=empty_database)) as client:
-        listed = client.get("/api/events").json()["events"]
+        listed = client.get("/api/events", headers=READ_HEADERS).json()["events"]
 
     assert len(listed) == 1
     event = listed[0]

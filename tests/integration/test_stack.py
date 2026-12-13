@@ -21,6 +21,7 @@ EXPECT_DATABASE_UNAVAILABLE = (
 FRONTEND_URL = os.getenv("CYBERSENTINEL_FRONTEND_URL", "http://127.0.0.1:3000")
 BACKEND_URL = os.getenv("CYBERSENTINEL_BACKEND_URL", "http://127.0.0.1:8000")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+READ_TOKEN = os.getenv("CYBERSENTINEL_READ_TOKEN", "")
 INGEST_TOKEN = os.getenv("CYBERSENTINEL_INGEST_TOKEN", "")
 
 SECURITY_HEADERS = {
@@ -61,7 +62,7 @@ class HttpResponse:
     body: bytes
 
 
-def fetch(url: str, method: str = "GET") -> HttpResponse:
+def fetch(url: str, method: str = "GET", *, read: bool = False) -> HttpResponse:
     """Fetch a local stack endpoint with a bounded timeout."""
 
     parsed = urlsplit(url)
@@ -74,7 +75,10 @@ def fetch(url: str, method: str = "GET") -> HttpResponse:
         target = f"{target}?{parsed.query}"
 
     try:
-        connection.request(method, target, headers={"Accept": "application/json, text/html"})
+        headers = {"Accept": "application/json, text/html"}
+        if read:
+            headers["X-CyberSentinel-Read-Token"] = READ_TOKEN
+        connection.request(method, target, headers=headers)
         response = connection.getresponse()
         return HttpResponse(
             status=response.status,
@@ -299,9 +303,10 @@ def test_synthetic_event_round_trip_through_the_documented_script() -> None:
     assert replay.stdout.startswith("HTTP 200 already stored")
     stored = json.loads(first.stdout.splitlines()[1])
 
+    assert fetch(f"{FRONTEND_URL}/api/events").status == 401
     # The browser reads through Nginx; two reads stand in for a page refresh.
     for _ in range(2):
-        response = fetch(f"{FRONTEND_URL}/api/events?limit=100")
+        response = fetch(f"{FRONTEND_URL}/api/events?limit=100", read=True)
         assert response.status == 200
         events = json.loads(response.body)["events"]
         matching = [event for event in events if event["event_id"] == "stack-test-0001"]
@@ -334,7 +339,7 @@ def test_event_ingestion_rejects_requests_without_a_token() -> None:
 )
 @requires_database_outage
 def test_event_list_reports_store_outage_without_details(base_url: str) -> None:
-    response = fetch(f"{base_url}/api/events")
+    response = fetch(f"{base_url}/api/events", read=True)
 
     assert response.status == 503
     assert json.loads(response.body) == {"detail": "Event store is unavailable"}
