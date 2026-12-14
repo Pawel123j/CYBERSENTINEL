@@ -80,12 +80,15 @@ export function parseEvents(payload: unknown): DeviceEvent[] {
 
 export async function fetchEvents(
   signal: AbortSignal,
+  readToken: string,
   limit = 20,
   timeoutMs: number = EVENTS_REQUEST_TIMEOUT_MS
 ): Promise<DeviceEvent[]> {
   const response = await fetch(`${EVENTS_ENDPOINT}?limit=${limit}`, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-    headers: { Accept: "application/json" },
+    cache: "no-store",
+    redirect: "error",
+    headers: { Accept: "application/json", "X-CyberSentinel-Read-Token": readToken },
   });
 
   if (!response.ok) {
@@ -103,12 +106,15 @@ export async function fetchEvents(
 }
 
 export function describeEventsError(error: Error): string {
+  if (error.name === "EventsEndpointError" && (error as EventsEndpointError).statusCode === 401) {
+    return "Read token rejected. Lock the panel and enter a valid token.";
+  }
   if (error.name === "TimeoutError") {
     return `The events endpoint did not answer within ${EVENTS_REQUEST_TIMEOUT_MS / 1_000} seconds.`;
   }
   // Compared by name so the check also holds across separately loaded module copies.
   if (error.name === "EventsEndpointError" && (error as EventsEndpointError).statusCode === 503) {
-    return "The event store is unavailable. Stored events are shown again once PostgreSQL answers.";
+    return "The event store is unavailable. Check the reader configuration and PostgreSQL availability.";
   }
   if (error.name === "TypeError") {
     return "The events endpoint could not be reached through the API proxy.";

@@ -64,6 +64,7 @@ jobs:
           CYBERSENTINEL_RUN_STACK_TESTS: "1"
         run: |
           export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          export CYBERSENTINEL_READ_TOKEN="$(openssl rand -hex 32)"
           export CYBERSENTINEL_INGEST_TOKEN="$(openssl rand -hex 32)"
           trap 'docker compose down --volumes' EXIT
           docker compose up --build --wait --wait-timeout 180
@@ -94,3 +95,21 @@ jobs:
       - run: pnpm run test
       - run: pnpm run build
       - run: pnpm audit
+      - name: Check the restricted web server
+        run: |
+          set -eu
+          docker build -t cybersentinel-web:ci .
+          docker run -d --name web-check --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m cybersentinel-web:ci
+          trap 'docker rm -f web-check >/dev/null' EXIT
+          test "$(docker exec web-check id -u)" = 101
+          for attempt in $(seq 1 20); do
+            if docker exec web-check wget -Y off -qO /dev/null http://127.0.0.1:8080/nginx-health; then
+              docker exec web-check wget -Y off -qO /tmp/app.html http://127.0.0.1:8080/
+              docker exec web-check cmp /tmp/app.html /usr/share/nginx/html/index.html
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1

@@ -91,7 +91,9 @@ reads it back from PostgreSQL after a browser refresh.
 
 1. Put an ingest token in `.env` (at least 32 characters), for example the
    output of `openssl rand -hex 32`, as `CYBERSENTINEL_INGEST_TOKEN=...`.
-   Without it, `POST /api/events` answers 503 and stores nothing.
+   Generate an independent second value with the same command for
+   `CYBERSENTINEL_READ_TOKEN`. An empty read token disables listing (503).
+   Without the ingestion token, `POST /api/events` answers 503 and stores nothing.
 2. Start the stack with `docker compose up --build --wait`. The backend
    container runs `python -m cybersentinel_backend.migrate` (Alembic
    `upgrade head`) before the API starts, so a fresh volume gets the
@@ -104,9 +106,9 @@ reads it back from PostgreSQL after a browser refresh.
    python scripts/send_synthetic_event.py  # HTTP 200 already stored (replay)
    ```
 
-4. Open <http://127.0.0.1:3000> and reload the page. "Recent device events"
+4. Open <http://127.0.0.1:3000> and enter the read token. "Recent device events"
    lists `lab-synthetic-01` with a **Synthetic** label. The panel reads
-   `GET /api/events`; nothing is held in the browser.
+   `GET /api/events`; the token stays in memory until you lock the panel or reload.
 
 API contract:
 
@@ -117,13 +119,14 @@ API contract:
   422. The pair of hostname and `event_id` is an idempotency key: a resend
   returns the stored event with 200, and reusing the id with different
   content returns 409.
-- `GET /api/events?limit=1..100` returns the newest received events first.
+- `GET /api/events?limit=1..100` requires `X-CyberSentinel-Read-Token`
+  and returns the newest received events first.
   When PostgreSQL is down, both endpoints return 503 `Event store is
   unavailable` without connection details.
 
 Limits of this step: the ingest token is one shared secret until per-agent
-enrollment (Stage 4), and `GET /api/events` has no user authentication until
-Stage 3, so the API port stays bound to loopback. The `users` and `alerts`
+enrollment (Stage 4). The read token covers all events in this single lab.
+Per-user access is planned for Stage 3, so the API port stays bound to loopback. The `users` and `alerts`
 tables of Stage 2 are not created yet.
 
 ## Validation

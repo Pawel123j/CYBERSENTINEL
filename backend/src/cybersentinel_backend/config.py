@@ -1,8 +1,9 @@
 """Environment-backed application configuration."""
 
 from functools import lru_cache
+from typing import Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -34,12 +35,28 @@ class Settings(BaseSettings):
         validation_alias="CYBERSENTINEL_INGEST_TOKEN",
     )
 
-    @field_validator("ingest_token", mode="before")
+    read_token: SecretStr | None = Field(
+        default=None,
+        min_length=32,
+        validation_alias="CYBERSENTINEL_READ_TOKEN",
+    )
+
+    @model_validator(mode="after")
+    def separate_credentials(self) -> Self:
+        if self.read_token is not None and self.read_token == self.ingest_token:
+            raise ValueError("Event reading and ingestion require distinct tokens")
+        return self
+
+    @field_validator("ingest_token", "read_token", mode="before")
     @classmethod
-    def _empty_token_disables_ingestion(cls, value: object) -> object:
-        # Compose passes ${CYBERSENTINEL_INGEST_TOKEN:-} as an empty string when unset.
+    def _validate_token(cls, value: object) -> object:
+        # Compose supplies an empty string for unconfigured credentials.
         if isinstance(value, str) and value == "":
             return None
+        if isinstance(value, str) and (
+            not value.isascii() or not value.isprintable() or value != value.strip()
+        ):
+            raise ValueError("Use printable ASCII tokens without surrounding whitespace")
         return value
 
     @property

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer, type ViteDevServer } from "vite";
@@ -34,6 +34,12 @@ const storedEvent: DeviceEvent = {
 
 let server: ViteDevServer;
 let App: ComponentType;
+let Panel: ComponentType<{ query: ReturnType<typeof useQuery<DeviceEvent[], Error>> }>;
+
+function LoadedPanel() {
+  const query = useQuery<DeviceEvent[], Error>({ queryKey: ["events"], enabled: false });
+  return createElement(Panel, { query });
+}
 
 before(async () => {
   server = await createServer({
@@ -43,6 +49,7 @@ before(async () => {
     logLevel: "silent",
     server: { middlewareMode: true, hmr: false },
   });
+  ({ EventsPanel: Panel } = await server.ssrLoadModule("/src/EventsPanel.tsx"));
   ({ default: App } = await server.ssrLoadModule("/src/App.tsx"));
 });
 
@@ -69,7 +76,7 @@ function renderWithEvents(events: DeviceEvent[] | Error): string {
   }
 
   return renderToStaticMarkup(
-    createElement(QueryClientProvider, { client }, createElement(App))
+    createElement(QueryClientProvider, { client }, createElement(LoadedPanel))
   );
 }
 
@@ -93,12 +100,15 @@ describe("parseEvents", () => {
 describe("fetchEvents", () => {
   it("reads events from the real API path", async () => {
     let requested = "";
-    globalThis.fetch = async (input) => {
+    globalThis.fetch = async (input, init) => {
+      assert.equal(new Headers(init?.headers).get("X-CyberSentinel-Read-Token"), "r".repeat(40));
+      assert.equal(init?.redirect, "error");
+      assert.equal(init?.cache, "no-store");
       requested = String(input);
       return new Response(JSON.stringify({ events: [storedEvent] }), { status: 200 });
     };
 
-    const events = await fetchEvents(new AbortController().signal);
+    const events = await fetchEvents(new AbortController().signal, "r".repeat(40));
 
     assert.equal(requested, "/api/events?limit=20");
     assert.deepEqual(events, [storedEvent]);
@@ -109,13 +119,23 @@ describe("fetchEvents", () => {
       new Response('{"detail":"Event store is unavailable"}', { status: 503 });
 
     await assert.rejects(
-      fetchEvents(new AbortController().signal),
+      fetchEvents(new AbortController().signal, "r".repeat(40)),
       (error: unknown) => error instanceof EventsEndpointError && error.statusCode === 503
     );
   });
 });
 
 describe("events panel", () => {
+  it("starts locked even with previously cached records", () => {
+    const client = new QueryClient();
+    client.setQueryData(["events"], [storedEvent]);
+    const html = renderToStaticMarkup(
+      createElement(QueryClientProvider, { client }, createElement(App))
+    );
+    assert.match(html, /Event read token/);
+    assert.doesNotMatch(html, /lab-synthetic-01/);
+  });
+
   it("shows a stored event with its device and a synthetic label", () => {
     const markup = renderWithEvents([storedEvent]);
 

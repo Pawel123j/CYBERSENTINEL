@@ -6,7 +6,16 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -22,6 +31,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/events", tags=["events"])
 
 INGEST_TOKEN_HEADER = "X-CyberSentinel-Ingest-Token"  # noqa: S105 - header name, not a secret
+READ_TOKEN_HEADER = "X-CyberSentinel-Read-Token"  # noqa: S105 - header name
 DEFAULT_EVENT_LIMIT = 20
 MAX_EVENT_LIMIT = 100
 
@@ -103,6 +113,21 @@ def require_ingest_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid ingest token",
         )
+
+
+def require_read_token(
+    request: Request,
+    response: Response,
+    token: Annotated[str | None, Header(alias=READ_TOKEN_HEADER)] = None,
+) -> None:
+    """Authorize the reader before opening a database session."""
+    settings: Settings = request.app.state.settings
+    if settings.read_token is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Event reading is disabled")
+    expected = settings.read_token.get_secret_value().encode()
+    if token is None or not hmac.compare_digest(token.encode(), expected):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid read token")
+    response.headers["Cache-Control"] = "no-store"
 
 
 def _to_output(event: Event, device: Device) -> EventOut:
@@ -217,7 +242,11 @@ async def ingest_event(
 @router.get(
     "",
     response_model=EventList,
-    responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Event store unavailable"}},
+    dependencies=[Depends(require_read_token)],
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"description": "Missing or invalid read token"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Reading disabled or store down"},
+    },
     summary="List the most recently received events",
 )
 async def list_events(

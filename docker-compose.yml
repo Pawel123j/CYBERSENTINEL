@@ -37,6 +37,7 @@ services:
       POSTGRES_USER: "${POSTGRES_USER:-cybersentinel}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting CyberSentinel}"
       # Optional. Empty disables event ingestion; at least 32 characters when set.
+      CYBERSENTINEL_READ_TOKEN: "${CYBERSENTINEL_READ_TOKEN:-}"
       CYBERSENTINEL_INGEST_TOKEN: "${CYBERSENTINEL_INGEST_TOKEN:-}"
     depends_on:
       postgres:
@@ -63,6 +64,13 @@ services:
     init: true
 
   frontend:
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     build:
       context: ./frontend
       dockerfile: Dockerfile
@@ -79,7 +87,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - wget --quiet --output-document=/dev/null http://127.0.0.1:8080/nginx-health
+        - wget -Y off -q -O /dev/null http://127.0.0.1:8080/nginx-health
       interval: 10s
       timeout: 5s
       retries: 6
