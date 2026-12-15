@@ -4,7 +4,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 
 import {
   describeHealthError,
@@ -12,8 +12,11 @@ import {
   type HealthResponse,
   type HealthStatus,
 } from "./api/health";
+import { login, logout, type Session } from "./api/auth";
+import { ApiError, describeApiError } from "./api/client";
 import { fetchEvents } from "./api/events";
 import { EventsPanel } from "./EventsPanel";
+import { AlertsPanel, IncidentsPanel } from "./SocWorkspace";
 
 const REFRESH_INTERVAL_MS = 15_000;
 
@@ -240,15 +243,48 @@ export default function App() {
       ),
     refetchInterval: REFRESH_INTERVAL_MS,
   });
-  const [readToken, setReadToken] = useState("");
+  // The session token lives only in memory: a reload signs the user out.
+  const [session, setSession] = useState<Session | null>(null);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [selectedIncident, setSelectedIncident] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const eventsQuery = useQuery({
-    enabled: Boolean(readToken),
+    enabled: session !== null,
     gcTime: 0,
     queryKey: ["events"],
-    queryFn: ({ signal }) => fetchEvents(signal, readToken),
+    queryFn: ({ signal }) => fetchEvents(signal, session?.token ?? ""),
     refetchInterval: REFRESH_INTERVAL_MS,
   });
+
+  const signIn = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const username = data.get("username");
+    const password = data.get("password");
+    form.reset();
+    if (typeof username !== "string" || typeof password !== "string") return;
+    setLoginError(null);
+    login(username.trim(), password).then(setSession, (error: Error) =>
+      setLoginError(
+        error instanceof ApiError && error.statusCode === 401
+          ? "Invalid username or password."
+          : describeApiError(error)
+      )
+    );
+  };
+
+  const signOut = () => {
+    if (session) void logout(session.token).catch(() => undefined);
+    setSession(null);
+    setSelectedIncident(null);
+    // Drop everything read with the old session from the cache.
+    queryClient.removeQueries({ queryKey: ["events"] });
+    queryClient.removeQueries({ queryKey: ["alerts"] });
+    queryClient.removeQueries({ queryKey: ["incidents"] });
+    queryClient.removeQueries({ queryKey: ["incident"] });
+  };
+
   const foundation = getFoundationState(liveQuery, readyQuery);
   const isRefreshing =
     liveQuery.isFetching || readyQuery.isFetching || eventsQuery.isFetching;
@@ -263,7 +299,7 @@ export default function App() {
     void Promise.all([
       liveQuery.refetch(),
       readyQuery.refetch(),
-      readToken ? eventsQuery.refetch() : undefined,
+      session ? eventsQuery.refetch() : undefined,
     ]);
   };
 
@@ -291,7 +327,7 @@ export default function App() {
           </div>
 
           <span className="rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 font-mono text-[0.66rem] tracking-[0.13em] text-slate-400 uppercase">
-            First event flow · v0.1.0
+            Blue Team demo · v0.2.0
           </span>
         </div>
       </header>
@@ -300,15 +336,16 @@ export default function App() {
         <section className="grid items-end gap-9 lg:grid-cols-[minmax(0,1.35fr)_minmax(18rem,0.65fr)]">
           <div>
             <p className="font-mono text-xs tracking-[0.2em] text-cyan-300/75 uppercase">
-              Project foundation
+              Blue Team demonstrator
             </p>
             <h1 className="mt-4 max-w-3xl text-4xl font-semibold tracking-[-0.035em] text-balance text-white sm:text-5xl">
-              A clear signal before the security data arrives.
+              From log line to closed incident.
             </h1>
             <p className="mt-5 max-w-2xl text-base leading-7 text-slate-400 sm:text-lg">
-              This operational surface reports the backend health contracts and
-              the device events stored by the API. No demo alerts, device totals,
-              or invented risk scores.
+              Collected events pass through detection rules mapped to MITRE
+              ATT&amp;CK, become deduplicated alerts and are handled as incidents.
+              Everything shown comes from the API; nothing is simulated in the
+              browser.
             </p>
           </div>
 
@@ -349,41 +386,58 @@ export default function App() {
           <HealthCard kind="ready" query={readyQuery} />
         </section>
 
-        {readToken ? (
+        {session ? (
           <>
-            <button
-              type="button"
-              className="mt-5 text-sm text-cyan-200 underline"
-              onClick={() => {
-                setReadToken("");
-                queryClient.removeQueries({ queryKey: ["events"] });
-              }}
-            >
-              Lock events
-            </button>
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-300">
+              <p>
+                Signed in as <strong className="text-white">{session.username}</strong> (
+                {session.role})
+              </p>
+              <button type="button" className="text-cyan-200 underline" onClick={signOut}>
+                Sign out
+              </button>
+            </div>
+            <AlertsPanel session={session} onIncidentCreated={setSelectedIncident} />
+            <IncidentsPanel
+              session={session}
+              selectedId={selectedIncident}
+              onSelect={setSelectedIncident}
+            />
             <EventsPanel query={eventsQuery} />
           </>
         ) : (
           <form
-            className="mt-6 flex flex-wrap items-center gap-3 text-sm text-slate-200"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const form = event.currentTarget;
-              const value = new FormData(form).get("reader");
-              if (typeof value === "string" && value.trim()) setReadToken(value.trim());
-              form.reset();
-            }}
+            aria-label="Sign in"
+            className="mt-6 flex flex-wrap items-end gap-3 rounded-2xl border border-white/[0.08] bg-slate-950/55 p-5 text-sm text-slate-200"
+            onSubmit={signIn}
           >
-            <label htmlFor="reader">Event read token</label>
-            <input
-              id="reader"
-              name="reader"
-              className="rounded border border-slate-600 bg-slate-950 p-2"
-              type="password"
-              autoComplete="off"
-              required
-            />
-            <button className="text-cyan-200 underline" type="submit">Show events</button>
+            <label className="grid gap-1">
+              Username
+              <input
+                name="username"
+                className="rounded border border-slate-600 bg-slate-950 p-2"
+                autoComplete="username"
+                required
+              />
+            </label>
+            <label className="grid gap-1">
+              Password
+              <input
+                name="password"
+                className="rounded border border-slate-600 bg-slate-950 p-2"
+                type="password"
+                autoComplete="current-password"
+                required
+              />
+            </label>
+            <button className="rounded border border-cyan-300/30 px-4 py-2 text-cyan-100" type="submit">
+              Sign in
+            </button>
+            {loginError ? (
+              <p role="alert" className="w-full text-rose-200">
+                {loginError}
+              </p>
+            ) : null}
           </form>
         )}
 

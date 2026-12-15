@@ -21,8 +21,12 @@ EXPECT_DATABASE_UNAVAILABLE = (
 FRONTEND_URL = os.getenv("CYBERSENTINEL_FRONTEND_URL", "http://127.0.0.1:3000")
 BACKEND_URL = os.getenv("CYBERSENTINEL_BACKEND_URL", "http://127.0.0.1:8000")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-READ_TOKEN = os.getenv("CYBERSENTINEL_READ_TOKEN", "")
 INGEST_TOKEN = os.getenv("CYBERSENTINEL_INGEST_TOKEN", "")
+# An analyst account created in the running stack with
+# `python -m cybersentinel_backend.manage create-user`.
+STACK_USER = os.getenv("CYBERSENTINEL_DEMO_USER", "")
+STACK_PASSWORD = os.getenv("CYBERSENTINEL_DEMO_PASSWORD", "")
+UNKNOWN_SESSION = "x" * 43
 
 SECURITY_HEADERS = {
     "x-content-type-options": "nosniff",
@@ -62,7 +66,9 @@ class HttpResponse:
     body: bytes
 
 
-def fetch(url: str, method: str = "GET", *, read: bool = False) -> HttpResponse:
+def fetch(
+    url: str, method: str = "GET", *, bearer: str | None = None, body: bytes | None = None
+) -> HttpResponse:
     """Fetch a local stack endpoint with a bounded timeout."""
 
     parsed = urlsplit(url)
@@ -76,9 +82,11 @@ def fetch(url: str, method: str = "GET", *, read: bool = False) -> HttpResponse:
 
     try:
         headers = {"Accept": "application/json, text/html"}
-        if read:
-            headers["X-CyberSentinel-Read-Token"] = READ_TOKEN
-        connection.request(method, target, headers=headers)
+        if bearer is not None:
+            headers["Authorization"] = f"Bearer {bearer}"
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        connection.request(method, target, body=body, headers=headers)
         response = connection.getresponse()
         return HttpResponse(
             status=response.status,
@@ -114,6 +122,24 @@ def run_local_command(command: list[str]) -> subprocess.CompletedProcess[str]:
         )
 
     return result
+
+
+def login_through_proxy() -> str:
+    """Log in through Nginx like the browser does and return the session token."""
+
+    body = json.dumps({"username": STACK_USER, "password": STACK_PASSWORD}).encode()
+    response = fetch(f"{FRONTEND_URL}/api/auth/login", "POST", body=body)
+    assert response.status == 200, response.body
+    assert response.headers.get("cache-control") == "no-store"
+    token = json.loads(response.body)["token"]
+    assert isinstance(token, str)
+    return token
+
+
+requires_stack_user = pytest.mark.skipif(
+    not (INGEST_TOKEN and STACK_USER and STACK_PASSWORD),
+    reason="set CYBERSENTINEL_INGEST_TOKEN, CYBERSENTINEL_DEMO_USER and _PASSWORD",
+)
 
 
 def find_docker_command() -> str:
@@ -178,7 +204,7 @@ def test_health_contract(base_url: str, path: str, expected_status: str) -> None
 
     assert response.status == 200
     assert response.content_type == "application/json"
-    assert payload == {"status": expected_status, "version": "0.1.0"}
+    assert payload == {"status": expected_status, "version": "0.2.0"}
 
 
 @pytest.mark.parametrize(
@@ -195,7 +221,7 @@ def test_database_outage_preserves_liveness_and_sanitizes_readiness(
 
     assert live_response.status == 200
     assert live_response.content_type == "application/json"
-    assert json.loads(live_response.body) == {"status": "ok", "version": "0.1.0"}
+    assert json.loads(live_response.body) == {"status": "ok", "version": "0.2.0"}
 
     assert ready_response.status == 503
     assert ready_response.content_type == "application/json"
@@ -288,7 +314,7 @@ def test_postgres_has_no_published_host_port() -> None:
 
 
 @requires_healthy_database
-@pytest.mark.skipif(not INGEST_TOKEN, reason="set CYBERSENTINEL_INGEST_TOKEN for the stack")
+@requires_stack_user
 def test_synthetic_event_round_trip_through_the_documented_script() -> None:
     """Migrated schema, authenticated ingestion, and the dashboard read path."""
 
@@ -304,9 +330,11 @@ def test_synthetic_event_round_trip_through_the_documented_script() -> None:
     stored = json.loads(first.stdout.splitlines()[1])
 
     assert fetch(f"{FRONTEND_URL}/api/events").status == 401
+    assert fetch(f"{FRONTEND_URL}/api/events", bearer=UNKNOWN_SESSION).status == 401
+    token = login_through_proxy()
     # The browser reads through Nginx; two reads stand in for a page refresh.
     for _ in range(2):
-        response = fetch(f"{FRONTEND_URL}/api/events?limit=100", read=True)
+        response = fetch(f"{FRONTEND_URL}/api/events?limit=100", bearer=token)
         assert response.status == 200
         events = json.loads(response.body)["events"]
         matching = [event for event in events if event["event_id"] == "stack-test-0001"]
@@ -339,9 +367,35 @@ def test_event_ingestion_rejects_requests_without_a_token() -> None:
 )
 @requires_database_outage
 def test_event_list_reports_store_outage_without_details(base_url: str) -> None:
-    response = fetch(f"{base_url}/api/events", read=True)
+    response = fetch(f"{base_url}/api/events", bearer=UNKNOWN_SESSION)
 
     assert response.status == 503
     assert json.loads(response.body) == {"detail": "Event store is unavailable"}
     for forbidden_fragment in (b"traceback", b"asyncpg", b"postgres", b"password"):
         assert forbidden_fragment not in response.body.lower()
+
+
+@requires_healthy_database
+@requires_stack_user
+def test_demo_scenario_runs_from_logs_to_a_closed_incident() -> None:
+    """Collectors -> ingestion -> detection -> alerts -> incident, in the stack."""
+
+    command = [sys.executable, str(PROJECT_ROOT / "scripts" / "run_demo.py"), "--api", BACKEND_URL]
+    first = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "stored 25" in first.stdout or "already stored 25" in first.stdout
+    # A second run is idempotent: no new events, alerts or incidents.
+    second = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "already stored 25" in second.stdout
+    assert "already exists" in second.stdout
+
+    token = login_through_proxy()
+    incidents = json.loads(fetch(f"{FRONTEND_URL}/api/incidents", bearer=token).body)
+    demo = [i for i in incidents["incidents"] if i["title"].startswith("Demo:")]
+    assert [(i["status"], i["alert_count"], i["severity"]) for i in demo] == [
+        ("closed", 4, "critical")
+    ]
+    logout = fetch(f"{FRONTEND_URL}/api/auth/logout", "POST", bearer=token)
+    assert logout.status == 204
+    assert fetch(f"{FRONTEND_URL}/api/incidents", bearer=token).status == 401

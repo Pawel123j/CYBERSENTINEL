@@ -54,7 +54,7 @@ _INVALID = re.compile(r"^Invalid user (?P<user>\S*) from (?P<ip>\S+)")
 _SUDO_FAILED = re.compile(r"^\s*(?P<user>\S+) : (?:\d+ )?incorrect password attempts?")
 _SUDO = re.compile(r"^\s*(?P<user>\S+) : .*USER=(?P<target>\S+) ; COMMAND=(?P<command>\S+)")
 _USERADD = re.compile(r"^new user: name=(?P<user>[^,\s]+),")
-_USERMOD = re.compile(r"^add '(?P<user>[^']+)' to (?:shadow )?group '(?P<group>[^']+)'")
+_USERMOD = re.compile(r"^add '(?P<user>[^']+)' to group '(?P<group>[^']+)'")
 _GPASSWD = re.compile(r"^user (?P<user>\S+) added by \S+ to group (?P<group>\S+)")
 _USERDEL = re.compile(r"^delete user '(?P<user>[^']+)'")
 

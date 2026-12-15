@@ -1,0 +1,18 @@
+Mar  1 07:58:02 lab-linux-01 sshd[1201]: Accepted publickey for alice from 198.51.100.20 port 50122 ssh2: ED25519 SHA256:SyntheticFixtureKeyFingerprint
+Mar  1 07:58:40 lab-linux-01 sudo:    alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/apt list --upgradable
+Mar  1 07:59:01 lab-linux-01 CRON[1240]: pam_unix(cron:session): session opened for user root(uid=0) by (uid=0)
+Mar  1 08:00:01 lab-linux-01 sshd[1302]: Invalid user admin from 203.0.113.50 port 41022
+Mar  1 08:00:03 lab-linux-01 sshd[1302]: Failed password for invalid user admin from 203.0.113.50 port 41022 ssh2
+Mar  1 08:00:19 lab-linux-01 sshd[1305]: Failed password for root from 203.0.113.50 port 41030 ssh2
+Mar  1 08:00:37 lab-linux-01 sshd[1309]: Failed password for root from 203.0.113.50 port 41044 ssh2
+Mar  1 08:00:52 lab-linux-01 sshd[1312]: Failed password for demo from 203.0.113.50 port 41051 ssh2
+Mar  1 08:01:10 lab-linux-01 sshd[1316]: Failed password for demo from 203.0.113.50 port 41063 ssh2
+Mar  1 08:01:26 lab-linux-01 sshd[1320]: Failed password for demo from 203.0.113.50 port 41077 ssh2
+Mar  1 08:01:41 lab-linux-01 sshd[1324]: Accepted password for demo from 203.0.113.50 port 41090 ssh2
+Mar  1 08:02:15 lab-linux-01 sudo:     demo : TTY=pts/1 ; PWD=/home/demo ; USER=root ; COMMAND=/usr/sbin/useradd -m svc-backup
+Mar  1 08:02:15 lab-linux-01 useradd[1340]: new user: name=svc-backup, UID=1002, GID=1002, home=/home/svc-backup, shell=/bin/bash, from=/dev/pts/1
+Mar  1 08:02:31 lab-linux-01 usermod[1344]: add 'svc-backup' to group 'sudo'
+Mar  1 08:02:31 lab-linux-01 usermod[1344]: add 'svc-backup' to shadow group 'sudo'
+Mar  1 08:05:12 lab-linux-01 sshd[1360]: Failed password for alice from 198.51.100.20 port 50190 ssh2
+Mar  1 08:05:20 lab-linux-01 sshd[1362]: Accepted password for alice from 198.51.100.20 port 50194 ssh2
+Mar  1 08:06:00 lab-linux-01 systemd-logind[640]: New session 12 of user alice.

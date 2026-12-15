@@ -37,8 +37,11 @@ services:
       POSTGRES_USER: "${POSTGRES_USER:-cybersentinel}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting CyberSentinel}"
       # Optional. Empty disables event ingestion; at least 32 characters when set.
-      CYBERSENTINEL_READ_TOKEN: "${CYBERSENTINEL_READ_TOKEN:-}"
       CYBERSENTINEL_INGEST_TOKEN: "${CYBERSENTINEL_INGEST_TOKEN:-}"
+      # Optional tuning; the defaults are documented in README.md.
+      CYBERSENTINEL_SESSION_TTL_MINUTES: "${CYBERSENTINEL_SESSION_TTL_MINUTES:-480}"
+      CYBERSENTINEL_BRUTE_FORCE_THRESHOLD: "${CYBERSENTINEL_BRUTE_FORCE_THRESHOLD:-5}"
+      CYBERSENTINEL_BRUTE_FORCE_WINDOW_SECONDS: "${CYBERSENTINEL_BRUTE_FORCE_WINDOW_SECONDS:-300}"
     depends_on:
       postgres:
         condition: service_healthy

@@ -29,27 +29,27 @@ afterEach(() => {
 
 describe("fetchHealth", () => {
   it("accepts the liveness contract", async () => {
-    respondWith(200, '{"status":"ok","version":"0.1.0"}');
+    respondWith(200, '{"status":"ok","version":"0.2.0"}');
 
     const result = await check("ok");
 
     assert.equal(result.statusCode, 200);
-    assert.deepEqual(result.payload, { status: "ok", version: "0.1.0" });
+    assert.deepEqual(result.payload, { status: "ok", version: "0.2.0" });
   });
 
   it("accepts the readiness contract", async () => {
-    respondWith(200, '{"status":"ready","version":"0.1.0"}');
+    respondWith(200, '{"status":"ready","version":"0.2.0"}');
 
     const result = await check("ready");
 
     assert.equal(result.endpoint, "/api/health/ready");
-    assert.deepEqual(result.payload, { status: "ready", version: "0.1.0" });
+    assert.deepEqual(result.payload, { status: "ready", version: "0.2.0" });
   });
 
   for (const [label, body] of [
-    ["an unknown status value", '{"status":"degraded","version":"0.1.0"}'],
-    ["the liveness status on the readiness endpoint", '{"status":"ok","version":"0.1.0"}'],
-    ["a body without a status field", '{"version":"0.1.0"}'],
+    ["an unknown status value", '{"status":"degraded","version":"0.2.0"}'],
+    ["the liveness status on the readiness endpoint", '{"status":"ok","version":"0.2.0"}'],
+    ["a body without a status field", '{"version":"0.2.0"}'],
     ["a non-JSON body", "<!doctype html><title>proxy</title>"],
     ["an empty body", ""],
   ]) {

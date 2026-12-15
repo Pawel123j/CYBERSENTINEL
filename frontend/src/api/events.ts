@@ -3,7 +3,7 @@
 export const EVENTS_ENDPOINT = "/api/events";
 export const EVENTS_REQUEST_TIMEOUT_MS = 5_000;
 
-const SEVERITIES = ["info", "low", "medium", "high", "critical"] as const;
+export const SEVERITIES = ["info", "low", "medium", "high", "critical"] as const;
 const PLATFORMS = ["linux", "windows", "macos"] as const;
 
 export type Severity = (typeof SEVERITIES)[number];
@@ -20,6 +20,8 @@ export interface DeviceEvent {
   occurred_at: string;
   received_at: string;
   synthetic: boolean;
+  username?: string | null;
+  source_ip?: string | null;
 }
 
 export class EventsEndpointError extends Error {
@@ -59,7 +61,10 @@ function isDeviceEvent(value: unknown): value is DeviceEvent {
     !Number.isNaN(Date.parse(record.occurred_at)) &&
     isString(record.received_at) &&
     !Number.isNaN(Date.parse(record.received_at)) &&
-    typeof record.synthetic === "boolean"
+    typeof record.synthetic === "boolean" &&
+    [record.username, record.source_ip].every(
+      (value) => value === undefined || value === null || isString(value)
+    )
   );
 }
 
@@ -80,7 +85,7 @@ export function parseEvents(payload: unknown): DeviceEvent[] {
 
 export async function fetchEvents(
   signal: AbortSignal,
-  readToken: string,
+  sessionToken: string,
   limit = 20,
   timeoutMs: number = EVENTS_REQUEST_TIMEOUT_MS
 ): Promise<DeviceEvent[]> {
@@ -88,7 +93,7 @@ export async function fetchEvents(
     signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
     cache: "no-store",
     redirect: "error",
-    headers: { Accept: "application/json", "X-CyberSentinel-Read-Token": readToken },
+    headers: { Accept: "application/json", Authorization: `Bearer ${sessionToken}` },
   });
 
   if (!response.ok) {
@@ -107,14 +112,14 @@ export async function fetchEvents(
 
 export function describeEventsError(error: Error): string {
   if (error.name === "EventsEndpointError" && (error as EventsEndpointError).statusCode === 401) {
-    return "Read token rejected. Lock the panel and enter a valid token.";
+    return "Your session has ended. Sign in again.";
   }
   if (error.name === "TimeoutError") {
     return `The events endpoint did not answer within ${EVENTS_REQUEST_TIMEOUT_MS / 1_000} seconds.`;
   }
   // Compared by name so the check also holds across separately loaded module copies.
   if (error.name === "EventsEndpointError" && (error as EventsEndpointError).statusCode === 503) {
-    return "The event store is unavailable. Check the reader configuration and PostgreSQL availability.";
+    return "The event store is unavailable. Check PostgreSQL availability.";
   }
   if (error.name === "TypeError") {
     return "The events endpoint could not be reached through the API proxy.";
