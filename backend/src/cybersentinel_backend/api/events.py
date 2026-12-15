@@ -1,7 +1,6 @@
-"""Device event ingestion and the recent-events read model."""
+"""Device event ingestion (agents) and the recent-events read model (users)."""
 
 import hmac
-import logging
 import uuid
 from datetime import datetime
 from typing import Annotated, Literal
@@ -16,22 +15,21 @@ from fastapi import (
     Response,
     status,
 )
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, IPvAnyAddress
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from cybersentinel_backend.api.auth import Viewer
+from cybersentinel_backend.api.common import STORE_ERRORS, store_unavailable
 from cybersentinel_backend.config import Settings
 from cybersentinel_backend.database import get_database_engine
+from cybersentinel_backend.detection import evaluate
 from cybersentinel_backend.models import Device, Event
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/events", tags=["events"])
 
 INGEST_TOKEN_HEADER = "X-CyberSentinel-Ingest-Token"  # noqa: S105 - header name, not a secret
-READ_TOKEN_HEADER = "X-CyberSentinel-Read-Token"  # noqa: S105 - header name
 DEFAULT_EVENT_LIMIT = 20
 MAX_EVENT_LIMIT = 100
 
@@ -59,6 +57,11 @@ class EventIn(BaseModel):
     occurred_at: AwareDatetime
     message: str = Field(min_length=1, max_length=1024)
     synthetic: bool
+    # Optional normalized context that detection rules group by.
+    username: str | None = Field(
+        default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._$@-]+$"
+    )
+    source_ip: IPvAnyAddress | None = None
 
 
 class IngestRequest(BaseModel):
@@ -79,20 +82,12 @@ class EventOut(BaseModel):
     occurred_at: datetime
     received_at: datetime
     synthetic: bool
+    username: str | None = None
+    source_ip: str | None = None
 
 
 class EventList(BaseModel):
     events: list[EventOut]
-
-
-def _unavailable(error: Exception) -> HTTPException:
-    # Only the class is logged: driver messages can carry host, user or database.
-    logger.warning("Event store operation failed: %s", type(error).__name__)
-    return HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="Event store is unavailable",
-        headers={"Retry-After": "5"},
-    )
 
 
 def require_ingest_token(
@@ -115,22 +110,7 @@ def require_ingest_token(
         )
 
 
-def require_read_token(
-    request: Request,
-    response: Response,
-    token: Annotated[str | None, Header(alias=READ_TOKEN_HEADER)] = None,
-) -> None:
-    """Authorize the reader before opening a database session."""
-    settings: Settings = request.app.state.settings
-    if settings.read_token is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Event reading is disabled")
-    expected = settings.read_token.get_secret_value().encode()
-    if token is None or not hmac.compare_digest(token.encode(), expected):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid read token")
-    response.headers["Cache-Control"] = "no-store"
-
-
-def _to_output(event: Event, device: Device) -> EventOut:
+def to_event_output(event: Event, device: Device) -> EventOut:
     return EventOut(
         id=event.id,
         hostname=device.hostname,
@@ -142,6 +122,8 @@ def _to_output(event: Event, device: Device) -> EventOut:
         occurred_at=event.occurred_at,
         received_at=event.received_at,
         synthetic=event.is_synthetic,
+        username=event.username,
+        source_ip=event.source_ip,
     )
 
 
@@ -154,10 +136,18 @@ def _same_content(event: Event, device: Device, payload: IngestRequest) -> bool:
         and event.message == incoming.message
         and event.occurred_at == incoming.occurred_at
         and event.is_synthetic == incoming.synthetic
+        and event.username == incoming.username
+        and event.source_ip == _ip_text(incoming)
     )
 
 
-async def _store(session: AsyncSession, payload: IngestRequest) -> tuple[Event, Device, bool]:
+def _ip_text(event: EventIn) -> str | None:
+    return None if event.source_ip is None else str(event.source_ip)
+
+
+async def _store(
+    session: AsyncSession, settings: Settings, payload: IngestRequest
+) -> tuple[Event, Device, bool]:
     device_id = await session.scalar(
         insert(Device)
         .values(
@@ -182,6 +172,8 @@ async def _store(session: AsyncSession, payload: IngestRequest) -> tuple[Event, 
             message=payload.event.message,
             occurred_at=payload.event.occurred_at,
             is_synthetic=payload.event.synthetic,
+            username=payload.event.username,
+            source_ip=_ip_text(payload.event),
         )
         .on_conflict_do_nothing(index_elements=[Event.device_id, Event.source_event_id])
         .returning(Event.id)
@@ -194,7 +186,11 @@ async def _store(session: AsyncSession, payload: IngestRequest) -> tuple[Event, 
             .where(Event.source_event_id == payload.event.event_id)
         )
     ).one()
-    return row[0], row[1], created_id is not None
+    created = created_id is not None
+    if created:
+        # Only first-time events reach the rules, so replays never alter alerts.
+        await evaluate(session, settings, row[0], row[1])
+    return row[0], row[1], created
 
 
 @router.post(
@@ -212,6 +208,7 @@ async def _store(session: AsyncSession, payload: IngestRequest) -> tuple[Event, 
 )
 async def ingest_event(
     payload: IngestRequest,
+    request: Request,
     response: Response,
     engine: Annotated[AsyncEngine, Depends(get_database_engine)],
 ) -> EventOut:
@@ -224,9 +221,9 @@ async def ingest_event(
     try:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             async with session.begin():
-                event, device, created = await _store(session, payload)
-    except (SQLAlchemyError, OSError, TimeoutError) as error:
-        raise _unavailable(error) from None
+                event, device, created = await _store(session, request.app.state.settings, payload)
+    except STORE_ERRORS as error:
+        raise store_unavailable(error) from None
 
     if not created:
         if not _same_content(event, device, payload):
@@ -236,20 +233,20 @@ async def ingest_event(
             )
         response.status_code = status.HTTP_200_OK
 
-    return _to_output(event, device)
+    return to_event_output(event, device)
 
 
 @router.get(
     "",
     response_model=EventList,
-    dependencies=[Depends(require_read_token)],
     responses={
-        status.HTTP_401_UNAUTHORIZED: {"description": "Missing or invalid read token"},
-        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Reading disabled or store down"},
+        status.HTTP_401_UNAUTHORIZED: {"description": "Missing, invalid or expired session"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Store unavailable"},
     },
     summary="List the most recently received events",
 )
 async def list_events(
+    _user: Viewer,
     engine: Annotated[AsyncEngine, Depends(get_database_engine)],
     limit: Annotated[int, Query(ge=1, le=MAX_EVENT_LIMIT)] = DEFAULT_EVENT_LIMIT,
 ) -> EventList:
@@ -265,7 +262,7 @@ async def list_events(
                     .limit(limit)
                 )
             ).all()
-    except (SQLAlchemyError, OSError, TimeoutError) as error:
-        raise _unavailable(error) from None
+    except STORE_ERRORS as error:
+        raise store_unavailable(error) from None
 
-    return EventList(events=[_to_output(event, device) for event, device in rows])
+    return EventList(events=[to_event_output(event, device) for event, device in rows])

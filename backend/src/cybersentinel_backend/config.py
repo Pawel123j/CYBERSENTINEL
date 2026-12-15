@@ -1,9 +1,8 @@
 """Environment-backed application configuration."""
 
 from functools import lru_cache
-from typing import Self
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -35,19 +34,28 @@ class Settings(BaseSettings):
         validation_alias="CYBERSENTINEL_INGEST_TOKEN",
     )
 
-    read_token: SecretStr | None = Field(
-        default=None,
-        min_length=32,
-        validation_alias="CYBERSENTINEL_READ_TOKEN",
+    # Lifetime of a dashboard login session. Sessions are stored server-side
+    # and can be revoked with POST /api/auth/logout.
+    session_ttl_minutes: int = Field(
+        default=480, ge=5, le=1440, validation_alias="CYBERSENTINEL_SESSION_TTL_MINUTES"
+    )
+    # Consecutive wrong passwords before an account is locked, and for how long.
+    login_max_failures: int = Field(
+        default=5, ge=1, le=100, validation_alias="CYBERSENTINEL_LOGIN_MAX_FAILURES"
+    )
+    login_lockout_seconds: int = Field(
+        default=300, ge=1, le=86400, validation_alias="CYBERSENTINEL_LOGIN_LOCKOUT_SECONDS"
+    )
+    # Brute-force rule CS-001: this many failed logins from one source address
+    # against one device within the window raise an alert.
+    brute_force_threshold: int = Field(
+        default=5, ge=2, le=1000, validation_alias="CYBERSENTINEL_BRUTE_FORCE_THRESHOLD"
+    )
+    brute_force_window_seconds: int = Field(
+        default=300, ge=10, le=86400, validation_alias="CYBERSENTINEL_BRUTE_FORCE_WINDOW_SECONDS"
     )
 
-    @model_validator(mode="after")
-    def separate_credentials(self) -> Self:
-        if self.read_token is not None and self.read_token == self.ingest_token:
-            raise ValueError("Event reading and ingestion require distinct tokens")
-        return self
-
-    @field_validator("ingest_token", "read_token", mode="before")
+    @field_validator("ingest_token", mode="before")
     @classmethod
     def _validate_token(cls, value: object) -> object:
         # Compose supplies an empty string for unconfigured credentials.

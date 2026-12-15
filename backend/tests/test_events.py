@@ -11,14 +11,11 @@ from cybersentinel_backend.config import Settings
 from cybersentinel_backend.main import create_app
 
 TOKEN = "t" * 40
-READER = "r" * 40
-READ_HEADERS = {"X-CyberSentinel-Read-Token": READER}
 
 
-def make_settings(ingest_token: str | None, port: int = 1, reader: str = READER) -> Settings:
+def make_settings(ingest_token: str | None, port: int = 1) -> Settings:
     # Port 1 on loopback refuses connections, standing in for a database outage.
     values: dict[str, Any] = {
-        "read_token": reader,
         "postgres_host": "127.0.0.1",
         "postgres_port": port,
         "postgres_db": "cybersentinel_test",
@@ -104,18 +101,11 @@ def test_ingestion_rejects_malformed_events(client: TestClient, payload: dict[st
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("limit", [0, 101])
-def test_event_list_bounds_the_limit(client: TestClient, limit: int) -> None:
-    assert (
-        client.get("/api/events", headers=READ_HEADERS, params={"limit": limit}).status_code == 422
-    )
-
-
 def test_store_outage_is_reported_without_connection_details(
     client: TestClient,
 ) -> None:
     responses = [
-        client.get("/api/events", headers=READ_HEADERS),
+        client.get("/api/events", headers={"Authorization": "Bearer " + "s" * 43}),
         client.post(
             "/api/events",
             json=synthetic_event(),
@@ -135,38 +125,25 @@ def test_store_outage_is_reported_without_connection_details(
     "headers",
     [
         {},
-        {"X-CyberSentinel-Read-Token": "invalid"},
         {"X-CyberSentinel-Ingest-Token": TOKEN},
-        {"X-CyberSentinel-Read-Token": TOKEN},
+        {"Authorization": TOKEN},
+        {"Authorization": "Basic " + TOKEN},
+        {"Authorization": "Bearer "},
     ],
 )
-def test_read_requires_reader(
-    client: TestClient, headers: dict[str, str], caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("path", ["/api/events", "/api/alerts", "/api/incidents", "/api/auth/me"])
+def test_reading_requires_a_bearer_session(
+    client: TestClient, headers: dict[str, str], path: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    response = client.get("/api/events", headers=headers)
+    # Rejected before any database access: the store is unreachable in this app.
+    response = client.get(path, headers=headers)
     assert response.status_code == 401
-    assert response.json() == {"detail": "Invalid read token"}
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert response.json() == {"detail": "Authentication required"}
     assert TOKEN not in caplog.text
-    assert READER not in caplog.text
 
 
-def test_reader_cannot_ingest(client: TestClient) -> None:
-    response = client.post(
-        "/api/events",
-        json=synthetic_event(),
-        headers={"X-CyberSentinel-Ingest-Token": READER},
-    )
-    assert response.status_code == 401
-
-
-def test_read_disabled_without_configuration() -> None:
-    with TestClient(create_app(settings=make_settings(TOKEN, reader=""))) as client:
-        response = client.get("/api/events", headers=READ_HEADERS)
-        assert response.status_code == 503
-        assert response.json() == {"detail": "Event reading is disabled"}
-
-
-def test_shared_credentials_rejected_without_disclosure() -> None:
-    with pytest.raises(ValidationError) as error:
-        make_settings(TOKEN, reader=TOKEN)
-    assert TOKEN not in str(error.value)
+def test_ingest_token_is_not_a_user_session(client: TestClient) -> None:
+    response = client.get("/api/events", headers={"Authorization": f"Bearer {TOKEN}"})
+    # The session lookup needs the store; this app has none, so it fails closed.
+    assert response.status_code == 503
