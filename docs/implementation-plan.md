@@ -38,6 +38,23 @@ document does not indicate that their features are implemented.
 | 24 | GitHub Actions | Backend tests/lint/types and frontend lint/types/build run reproducibly on pushes and pull requests |
 | 25 | Final README and architecture, detection, agent, API, security, and MITRE documentation | Commands and diagrams match the verified implementation; final repository audit passes |
 
+## Status (v0.2.0)
+
+| Stage | Status |
+| --- | --- |
+| 1, 2 | Done. Migrations `0001` and `0002` upgrade an empty database and match the models (tested). |
+| 3 | Done with one deliberate change: opaque, revocable server-side sessions instead of JWT, and no refresh token (sign in again after the session TTL). Lockout, inactive users, expiry and admin/analyst/viewer permissions are tested. |
+| 4 | Partly: authenticated ingestion and a file-reading agent exist; registration, heartbeat and per-agent tokens do not. |
+| 5 | Done for authentication and account events (`agent/src/cybersentinel_agent/schema.py`). |
+| 6, 7 | Done from stored fixtures and exported files; no privileged live collection. |
+| 8, 9 | Done: four rules, idempotent alerts, bounded risk score, verified ATT&CK IDs. Risk decay is not implemented. |
+| 10-13 | Account creation and privileged group changes only (13); process, network and FIM are not started. |
+| 14-17 | Alert queue, triage, incidents and timeline in the dashboard; no charts, device views, search or pagination beyond a limit. |
+| 18-20 | Not started. |
+| 21 | Done as `scripts/run_demo.py` with deterministic synthetic fixtures. |
+| 22 | Partly: login lockout, input limits, no-store caching, Nginx headers; no per-IP rate limit. |
+| 23, 24 | Unit, PostgreSQL and full-stack tests run in GitHub Actions. |
+
 ## Stage 1 acceptance gate
 
 Stage 1 is complete only when all of the following are observed, not merely

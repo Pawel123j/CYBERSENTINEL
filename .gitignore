@@ -92,3 +92,6 @@ coverage/
 .idea/
 Thumbs.db
 .DS_Store
+
+# Synthetic collector fixtures are committed on purpose.
+!agent/fixtures/*.log

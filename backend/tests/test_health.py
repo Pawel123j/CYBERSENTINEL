@@ -67,7 +67,7 @@ def test_liveness_reports_version(app: FastAPI) -> None:
         response = client.get("/api/health/live")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "version": "0.1.0"}
+    assert response.json() == {"status": "ok", "version": "0.2.0"}
 
 
 def test_liveness_stays_ok_while_readiness_reports_outage(app: FastAPI) -> None:
@@ -79,7 +79,7 @@ def test_liveness_stays_ok_while_readiness_reports_outage(app: FastAPI) -> None:
         ready_response = client.get("/api/health/ready")
 
     assert live_response.status_code == 200
-    assert live_response.json() == {"status": "ok", "version": "0.1.0"}
+    assert live_response.json() == {"status": "ok", "version": "0.2.0"}
     assert ready_response.status_code == 503
     assert ready_response.json() == {"detail": "Service is not ready"}
     cast(MagicMock, probe_engine).connect.assert_called_once_with()
@@ -94,7 +94,7 @@ def test_readiness_executes_select_one(app: FastAPI) -> None:
         response = client.get("/api/health/ready")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ready", "version": "0.1.0"}
+    assert response.json() == {"status": "ready", "version": "0.2.0"}
     execute.assert_awaited_once()
     statement = execute.await_args.args[0]
     assert str(statement) == "SELECT 1"

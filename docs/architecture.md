@@ -2,13 +2,45 @@
 
 ## Scope
 
-This document describes the Stage 1 foundation and the first event flow:
-`devices` and `events` tables created by Alembic, token-protected ingestion
-at `POST /api/events`, and the dashboard read path `GET /api/events` protected by an independent reader token. It
-deliberately excludes user authentication, alerts, agent enrollment,
-detection rules, and all monitoring collectors. Those capabilities are
-introduced only after their stage-specific models, tests, and security
-controls exist.
+This document describes the v0.2.0 demonstrator: the Stage 1 foundation plus
+dashboard authentication with roles, file-based log collectors, the detection
+engine, alerts and incident handling. Agent enrollment, notifications and
+non-authentication telemetry are not implemented; see the README section
+"What is not included".
+
+## Data flow
+
+```mermaid
+sequenceDiagram
+    participant A as Agent (collectors)
+    participant B as Backend
+    participant D as Detection
+    participant P as PostgreSQL
+    participant U as Analyst (browser)
+
+    A->>B: POST /api/events + ingest token
+    B->>P: upsert device, insert event (idempotent)
+    B->>D: evaluate rules (new events only)
+    D->>P: advisory lock, create or extend alert, link evidence
+    U->>B: POST /api/auth/login
+    B->>P: verify scrypt hash, store session digest
+    U->>B: GET /api/alerts, POST /api/incidents (bearer)
+    B->>P: role check, incident + timeline in one transaction
+```
+
+Collectors never create alerts: they only send normalized events, and the
+detection boundary is the only writer of `alerts` and `alert_events`.
+Ingestion, detection and the event row commit in one transaction, so an alert
+never points at an event that was rolled back.
+
+## Data model
+
+| Table | Purpose |
+| --- | --- |
+| `devices`, `events` | Hosts and their normalized events (`username`, `source_ip` added in 0002) |
+| `users`, `user_sessions` | Accounts with scrypt hashes and lockout state; sessions as SHA-256 token digests with expiry and revocation |
+| `alerts`, `alert_events` | Detection results with rule, ATT&CK technique, risk, status, and their evidence |
+| `incidents`, `incident_timeline` | Investigations and their append-only history (`clock_timestamp()` keeps entries ordered inside one transaction) |
 
 ## Design goals
 
@@ -66,9 +98,10 @@ The frontend is a React and TypeScript application built by Vite. pnpm is the
 package manager, and `pnpm-lock.yaml` is the authoritative dependency lock.
 Container builds must use the frozen lockfile.
 
-The Stage 1 interface may display application and database health obtained
-from the API. It must not display invented alerts, incidents, devices, risk
-scores, or threat metrics.
+The interface shows health, and after sign-in the alert queue, incidents and
+recent events, all read from the API. It never displays invented alerts,
+incidents, devices, risk scores, or threat metrics. The session token is kept
+in memory only and every cached query is dropped on sign-out.
 
 The browser uses relative `/api` URLs. The local Vite server and the container
 web server proxy that path to FastAPI, avoiding a permissive cross-origin
@@ -76,7 +109,7 @@ policy.
 
 ### PostgreSQL
 
-PostgreSQL is the only persistent Stage 1 service. Its named volume survives a
+PostgreSQL is the only persistent service. Its named volume survives a
 normal `docker compose down`. Credentials are supplied at runtime and the
 Compose configuration refuses to start when the password is unset.
 
@@ -162,11 +195,12 @@ release-hardening work.
 
 ## Evolution constraints
 
-- New domain tables require Alembic migrations beginning in Stage 2.
-- Protected resources wait for authentication and role enforcement in Stage 3.
-- Agent endpoints wait for device authentication in Stage 4.
+- Schema changes are Alembic revisions; `0002` upgrades a Stage 1 database in
+  place and keeps stored events.
+- Agent identity (per-agent credentials, heartbeat) replaces the shared
+  ingest token before agents leave the lab.
 - Collectors normalize events but never create alerts directly.
-- Detection rules remain separated from collection and persist alerts through
-  the backend service layer.
+- Detection rules stay separated from collection and persist alerts only
+  through the backend.
 - Redis, queues, task workers, Kafka, and search clusters are intentionally
   deferred until a measured need exists.

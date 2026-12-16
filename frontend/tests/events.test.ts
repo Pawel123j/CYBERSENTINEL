@@ -90,6 +90,7 @@ describe("parseEvents", () => {
     ["an unknown severity", { events: [{ ...storedEvent, severity: "urgent" }] }],
     ["a non-boolean synthetic flag", { events: [{ ...storedEvent, synthetic: "yes" }] }],
     ["an unparseable timestamp", { events: [{ ...storedEvent, occurred_at: "soon" }] }],
+    ["a numeric source address", { events: [{ ...storedEvent, source_ip: 3221225994 }] }],
   ] as const) {
     it(`rejects ${label}`, () => {
       assert.throws(() => parseEvents(payload), InvalidEventsPayloadError);
@@ -101,14 +102,14 @@ describe("fetchEvents", () => {
   it("reads events from the real API path", async () => {
     let requested = "";
     globalThis.fetch = async (input, init) => {
-      assert.equal(new Headers(init?.headers).get("X-CyberSentinel-Read-Token"), "r".repeat(40));
+      assert.equal(new Headers(init?.headers).get("Authorization"), `Bearer ${"s".repeat(43)}`);
       assert.equal(init?.redirect, "error");
       assert.equal(init?.cache, "no-store");
       requested = String(input);
       return new Response(JSON.stringify({ events: [storedEvent] }), { status: 200 });
     };
 
-    const events = await fetchEvents(new AbortController().signal, "r".repeat(40));
+    const events = await fetchEvents(new AbortController().signal, "s".repeat(43));
 
     assert.equal(requested, "/api/events?limit=20");
     assert.deepEqual(events, [storedEvent]);
@@ -119,25 +120,28 @@ describe("fetchEvents", () => {
       new Response('{"detail":"Event store is unavailable"}', { status: 503 });
 
     await assert.rejects(
-      fetchEvents(new AbortController().signal, "r".repeat(40)),
+      fetchEvents(new AbortController().signal, "s".repeat(43)),
       (error: unknown) => error instanceof EventsEndpointError && error.statusCode === 503
     );
   });
 });
 
 describe("events panel", () => {
-  it("starts locked even with previously cached records", () => {
+  it("starts signed out even with previously cached records", () => {
     const client = new QueryClient();
     client.setQueryData(["events"], [storedEvent]);
     const html = renderToStaticMarkup(
       createElement(QueryClientProvider, { client }, createElement(App))
     );
-    assert.match(html, /Event read token/);
+    assert.match(html, /Sign in/);
+    assert.match(html, /autoComplete="current-password"|autocomplete="current-password"/);
     assert.doesNotMatch(html, /lab-synthetic-01/);
   });
 
   it("shows a stored event with its device and a synthetic label", () => {
-    const markup = renderWithEvents([storedEvent]);
+    const markup = renderWithEvents([
+      { ...storedEvent, username: "demo", source_ip: "192.0.2.10" },
+    ]);
 
     assert.match(markup, /Recent device events/);
     assert.match(markup, /data-event-id="synthetic-0001"/);
@@ -145,6 +149,7 @@ describe("events panel", () => {
     assert.match(markup, /failed SSH login for user demo from 192\.0\.2\.10/);
     assert.match(markup, />Synthetic</);
     assert.match(markup, />low</);
+    assert.match(markup, /user demo · from 192\.0\.2\.10/);
   });
 
   it("explains how to send the first event when the store is empty", () => {

@@ -4,130 +4,213 @@ CyberSentinel is a defensive, cross-platform threat detection and security
 monitoring project for systems that you own or are authorized to monitor. It
 is being built as a staged Blue Team and SOC portfolio project.
 
-> **Current status:** v0.1.0, Stage 1 — Project Foundation, plus the first
-> end-to-end event flow: Alembic migrations for devices and events, one
-> token-protected ingestion endpoint, and a dashboard panel that reads stored
-> events from the API. Collectors, detection, alerting, user authentication,
-> and incident workflows are not implemented yet.
+> **Current status:** v0.2.0, a working Blue Team demonstrator. One flow runs
+> end to end: log collectors → authenticated ingestion → detection rules
+> mapped to MITRE ATT&CK → deduplicated alerts → incident handling with a
+> timeline, behind user login with roles. Everything is exercised by tests on
+> synthetic events. See [What is not included](#what-is-not-included) for the
+> honest limits.
 
-## Stage 1 capabilities
+![SOC dashboard after the demo scenario](docs/images/soc-dashboard.png)
 
-- FastAPI service with separate liveness and database-readiness checks.
-- PostgreSQL connected through the private Compose network.
-- React, TypeScript, and Vite frontend built from a committed `pnpm-lock.yaml`.
-- Container health checks and dependency-aware startup.
-- Localhost-only host bindings for the frontend and API.
-- Persistent PostgreSQL data in a named Docker volume.
-- Environment-based configuration with no committed runtime secrets.
+## What it does
+
+| Part | What is implemented |
+| --- | --- |
+| Authentication | Username and password login (`POST /api/auth/login`), scrypt password hashes, opaque bearer sessions stored only as SHA-256 digests, 8 h expiry, logout revocation, lockout after 5 wrong passwords (5 min), roles `viewer` < `analyst` < `admin`. Accounts are managed with a CLI, never via a default password. |
+| Collectors | `agent/` (standard library only) reads Linux `auth.log`/`secure`/`journalctl -o short-iso` output and Windows Security events exported as JSON Lines (`agent/export-windows-security.ps1`). It normalizes them and sends them with the ingest token. It reads files only: no commands, no network scanning, no live changes. |
+| Ingestion | `POST /api/events` with the `X-CyberSentinel-Ingest-Token` header; idempotent per device and event id, so collecting the same file twice stores nothing new. |
+| Detection | Four rules run on every newly stored event, using event time, so late or out-of-order events are judged correctly ([docs/detection-rules.md](docs/detection-rules.md)). |
+| Alerts | One open alert per rule, device and group (for example the source IP); new evidence extends it. Risk score 0-100, ATT&CK technique, evidence events, triage states `open`, `acknowledged`, `resolved`, `false_positive`. |
+| Incidents | Analysts open an incident from alerts, add notes and move it `open → investigating → contained → closed`. Closing needs a resolution note and resolves the linked alerts. Every step lands on the timeline with its author. |
+| Dashboard | Sign-in, alert queue with triage buttons and multi-select "open incident", incident list with timeline, notes and status changes, recent events. Viewers get the same views read-only. |
+
+| Rule | Detects | ATT&CK | Severity |
+| --- | --- | --- | --- |
+| CS-001 | ≥ 5 failed logins from one source against one host within 300 s | T1110.001 Password Guessing | high |
+| CS-002 | A successful login from a source that failed ≥ 5 times in the previous 300 s | T1078 Valid Accounts | critical |
+| CS-003 | An account added to a privileged group (sudo, wheel, adm, docker, Administrators, Domain Admins, …) | T1098.007 Additional Local or Domain Groups | high |
+| CS-004 | A new local account | T1136.001 Local Account | medium |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
+    Logs[(Exported logs\nauth.log / Security JSONL)] --> Agent[agent/ collectors]
+    Agent -->|POST /api/events + ingest token| Backend[FastAPI backend]
+    Backend --> Detection[Detection rules]
+    Detection --> Alerts[(alerts)]
     Browser[Browser] -->|HTTP on localhost:3000| Frontend[React frontend]
-    Frontend -->|/api| Backend[FastAPI backend]
+    Frontend -->|/api + bearer session| Backend
     Backend -->|SQLAlchemy and asyncpg| Database[(PostgreSQL)]
 ```
 
-The frontend and API are reachable from the host. PostgreSQL is intentionally
-not published to the host and is reachable only from the backend container.
-See [docs/architecture.md](docs/architecture.md) for trust boundaries and
-runtime details.
+The frontend and API bind to loopback. PostgreSQL is not published to the
+host and is reachable only from the backend container. See
+[docs/architecture.md](docs/architecture.md) for trust boundaries.
 
 ## Requirements
 
 - Docker Engine with Docker Compose 2 or newer, or Docker Desktop with Compose.
+- Python 3.12+ on the host for the agent and the demo script (standard library only).
 - Free local ports 3000 and 8000, unless changed in `.env`.
 
-Local Python, Node.js, pnpm, and PostgreSQL installations are not required for
-the containerized workflow.
+## Reproduce the demo from a clean checkout
 
-## Quick start
+All commands run from the repository root. On Windows PowerShell use
+`Copy-Item .env.example .env` and set variables with `$env:NAME = "value"`.
 
-1. Create the local environment file:
-
-   PowerShell:
-
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-
-   Linux or macOS:
+1. Create `.env` and fill in two random values:
 
    ```bash
    cp .env.example .env
+   # POSTGRES_PASSWORD=<output of: openssl rand -hex 32>
+   # CYBERSENTINEL_INGEST_TOKEN=<another output of: openssl rand -hex 32>
    ```
 
-2. Set `POSTGRES_PASSWORD` in `.env` to a long, randomly generated value. The
-   stack deliberately refuses to start when this value is missing.
+   The stack refuses to start without `POSTGRES_PASSWORD`. Without the ingest
+   token, `POST /api/events` answers 503 and stores nothing.
 
-3. Build and start the system:
+2. Build and start. The backend applies the Alembic migrations before serving:
 
    ```bash
-   docker compose up --build
+   docker compose up --build --wait
    ```
 
-When all services are healthy, open:
+3. Create an analyst account. The password is read from standard input
+   (at least 12 characters) and is never put on the command line:
 
-- Frontend: <http://127.0.0.1:3000>
-- API documentation: <http://127.0.0.1:8000/docs>
-- API liveness: <http://127.0.0.1:8000/api/health/live>
-- API readiness: <http://127.0.0.1:8000/api/health/ready>
+   ```bash
+   docker compose exec backend python -m cybersentinel_backend.manage create-user analyst --role analyst
+   ```
 
-Stop the stack without deleting database data:
+   Roles: `viewer` reads, `analyst` also triages alerts and handles incidents,
+   `admin` has every analyst right. `set-password NAME` and `deactivate NAME`
+   end all sessions of that user.
 
-```bash
-docker compose down
+4. Run the synthetic scenario:
+
+   ```bash
+   export CYBERSENTINEL_INGEST_TOKEN=...      # the value from .env
+   export CYBERSENTINEL_DEMO_USER=analyst
+   export CYBERSENTINEL_DEMO_PASSWORD=...     # the password from step 3
+   python scripts/run_demo.py
+   ```
+
+5. Open <http://127.0.0.1:3000> and sign in as `analyst`.
+
+### Expected results
+
+`scripts/run_demo.py` exits with 0 and prints (risk scores and counts are
+deterministic; timestamps differ):
+
+```text
+1/3 Sending synthetic fixtures through the collectors
+stored 25, already stored 0, rejected 0, malformed 0, unreadable sources 0
+2/3 Alerts raised by the detection engine
+    100  critical CS-002  T1078      lab-linux-01  203.0.113.50|demo     7 events  open
+     80  high     CS-001  T1110.001  lab-win-01    203.0.113.77          6 events  open
+     80  high     CS-001  T1110.001  lab-linux-01  203.0.113.50          6 events  open
+     70  high     CS-003  T1098.007  lab-win-01    S-1-5-21-…-1105       1 events  open
+     70  high     CS-003  T1098.007  lab-linux-01  svc-backup            1 events  open
+     50  medium   CS-004  T1136.001  lab-win-01    helpdesk2             1 events  open
+     50  medium   CS-004  T1136.001  lab-linux-01  svc-backup            1 events  open
+3/3 Incident handling
+    … created, 4 × alert_linked, note, open -> investigating, … -> closed
+Incident <id> closed; 4 alerts resolved.
 ```
 
-Running `docker compose down --volumes` also deletes the local PostgreSQL
-volume and all data stored in it.
+In the dashboard the four `lab-linux-01` alerts are resolved inside the closed
+incident "Demo: SSH password guessing and persistence on lab-linux-01"; the
+three `lab-win-01` alerts stay open for you to triage or put into an incident
+yourself. The single failed login of `alice` from 198.51.100.20 followed by a
+success does **not** alert, because it is below the threshold.
 
-## First event flow
+Running the script again stores nothing new (`already stored 25`), raises no
+new alert and reports the existing incident. To start over, run
+`docker compose down --volumes` (this deletes all stored data).
 
-This path proves the smallest complete loop: an empty database is migrated, a
-synthetic device event is ingested through the real API, and the dashboard
-reads it back from PostgreSQL after a browser refresh.
+The scenario is described line by line in
+[docs/demo-scenario.md](docs/demo-scenario.md).
 
-1. Put an ingest token in `.env` (at least 32 characters), for example the
-   output of `openssl rand -hex 32`, as `CYBERSENTINEL_INGEST_TOKEN=...`.
-   Generate an independent second value with the same command for
-   `CYBERSENTINEL_READ_TOKEN`. An empty read token disables listing (503).
-   Without the ingestion token, `POST /api/events` answers 503 and stores nothing.
-2. Start the stack with `docker compose up --build --wait`. The backend
-   container runs `python -m cybersentinel_backend.migrate` (Alembic
-   `upgrade head`) before the API starts, so a fresh volume gets the
-   `devices` and `events` tables automatically.
-3. Send the synthetic event (Python 3.12+, standard library only):
+### Collecting your own logs
 
-   ```bash
-   export CYBERSENTINEL_INGEST_TOKEN=...   # the same value as in .env
-   python scripts/send_synthetic_event.py  # HTTP 201 stored
-   python scripts/send_synthetic_event.py  # HTTP 200 already stored (replay)
-   ```
+Only use the agent on systems that you own or are explicitly authorized to
+monitor. It reads exported files and sends events; it never executes
+commands on the host, scans networks or changes anything.
 
-4. Open <http://127.0.0.1:3000> and enter the read token. "Recent device events"
-   lists `lab-synthetic-01` with a **Synthetic** label. The panel reads
-   `GET /api/events`; the token stays in memory until you lock the panel or reload.
+```bash
+# Preview the normalized events without sending anything:
+PYTHONPATH=agent/src python -m cybersentinel_agent --linux-auth /var/log/auth.log --dry-run
+# Send them (plain HTTP only to a loopback API; anything remote needs https://):
+PYTHONPATH=agent/src CYBERSENTINEL_INGEST_TOKEN=... \
+  python -m cybersentinel_agent --linux-auth /var/log/auth.log --timezone Europe/Warsaw
+```
 
-API contract:
+Run it from the repository root with `PYTHONPATH=agent/src`, or install it
+with `pip install ./agent`. Classic syslog lines have no year or time zone, so
+`--year` (default: current year) and `--timezone` (default: UTC) supply them.
+On Windows, export the Security log first with
+`agent/export-windows-security.ps1` (elevated PowerShell), then pass the file
+with `--windows-security`. That export script has not been run on a Windows
+host by this project yet; the parser is tested with the committed fixture.
 
-- `POST /api/events` needs the `X-CyberSentinel-Ingest-Token` header. The body
-  is `{"device": {"hostname", "platform"}, "event": {"event_id", "event_type",
-  "severity", "occurred_at", "message", "synthetic"}}`; unknown fields,
-  timestamps without a time zone, and unknown severities are rejected with
-  422. The pair of hostname and `event_id` is an idempotency key: a resend
-  returns the stored event with 200, and reusing the id with different
-  content returns 409.
-- `GET /api/events?limit=1..100` requires `X-CyberSentinel-Read-Token`
-  and returns the newest received events first.
-  When PostgreSQL is down, both endpoints return 503 `Event store is
-  unavailable` without connection details.
+## API contract
 
-Limits of this step: the ingest token is one shared secret until per-agent
-enrollment (Stage 4). The read token covers all events in this single lab.
-Per-user access is planned for Stage 3, so the API port stays bound to loopback. The `users` and `alerts`
-tables of Stage 2 are not created yet.
+- `POST /api/auth/login` `{"username", "password"}` → `{"token", "token_type":
+  "bearer", "expires_at", "user": {"username", "role"}}`. Every failure,
+  including an unknown user or a locked account, returns the same 401.
+- `POST /api/auth/logout`, `GET /api/auth/me` with `Authorization: Bearer`.
+- `POST /api/events` needs `X-CyberSentinel-Ingest-Token`. The body is
+  `{"device": {"hostname", "platform"}, "event": {"event_id", "event_type",
+  "severity", "occurred_at", "message", "synthetic", "username"?,
+  "source_ip"?}}`; unknown fields, timestamps without a time zone and invalid
+  IP addresses are rejected with 422. A resend of the same hostname and
+  `event_id` returns the stored event with 200; reuse with different content
+  returns 409 and changes nothing.
+- `GET /api/events?limit=1..100`, `GET /api/alerts?status=&limit=1..200`,
+  `GET /api/alerts/{id}` (with evidence events), `GET /api/incidents`,
+  `GET /api/incidents/{id}` (alerts and timeline): any signed-in role.
+- `PATCH /api/alerts/{id}` `{"status"}`, `POST /api/incidents`
+  `{"title", "alert_ids", "note"?}`, `POST /api/incidents/{id}/notes`
+  `{"body"}`, `PATCH /api/incidents/{id}` `{"status", "note"?}`: analyst or
+  admin; a viewer gets 403. Disallowed transitions return 409.
+- Responses behind a session carry `Cache-Control: no-store`. When PostgreSQL
+  is down, data endpoints return 503 `Event store is unavailable` without
+  connection details.
+
+Interactive documentation: <http://127.0.0.1:8000/docs>.
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `POSTGRES_PASSWORD` | required | Database password |
+| `CYBERSENTINEL_INGEST_TOKEN` | empty (ingestion off) | Shared agent secret, ≥ 32 printable ASCII characters |
+| `CYBERSENTINEL_SESSION_TTL_MINUTES` | 480 | Login session lifetime (5-1440) |
+| `CYBERSENTINEL_LOGIN_MAX_FAILURES` | 5 | Wrong passwords before a lockout |
+| `CYBERSENTINEL_LOGIN_LOCKOUT_SECONDS` | 300 | Lockout duration |
+| `CYBERSENTINEL_BRUTE_FORCE_THRESHOLD` | 5 | Failures that trigger CS-001/CS-002 |
+| `CYBERSENTINEL_BRUTE_FORCE_WINDOW_SECONDS` | 300 | Their time window |
+
+## What is not included
+
+- **One shared agent secret.** All agents use the same ingest token; there is
+  no per-agent enrollment, heartbeat or device identity yet. Any holder of the
+  token can submit events for any hostname.
+- **Batch collection, not live tailing.** The agent reads a file once per run
+  (re-running is idempotent); schedule it yourself (cron, Task Scheduler) or
+  extend it.
+- **Detection is rule-based** with four rules. There is no anomaly detection,
+  no machine learning, no IOC matching and no process, network or file
+  integrity telemetry.
+- **No notifications** (e-mail, webhook, WebSocket); the dashboard refreshes
+  every 15 seconds.
+- **Sessions are not refreshed**: after 8 hours the user signs in again. No
+  self-service password change, MFA or SSO; accounts are managed with the CLI.
+- **No login rate limit per IP**, only the per-account lockout. Keep the API
+  on loopback or behind a reverse proxy with TLS and rate limiting.
+- **Windows export script** is untested on a real Windows host (see above).
 
 ## Validation
 
@@ -146,7 +229,8 @@ Expected behavior:
 - `ready` returns HTTP 200 only when PostgreSQL answers a real connectivity
   check; it returns HTTP 503 without exposing connection details when the
   database is unavailable.
-- The frontend reports the real API status rather than simulated SOC data.
+- The frontend reports the real API status and shows alerts, incidents and
+  events only after sign-in; nothing is simulated in the browser.
   A check is shown as available only when its endpoint answers HTTP 2xx with
   the documented state (`"status": "ok"` for `live`, `"status": "ready"` for
   `ready`); any other body is shown as unavailable.
@@ -154,13 +238,27 @@ Expected behavior:
   as unavailable too, so a hung backend is never reported as healthy.
 
 Run backend tests and static checks from an isolated Python 3.12 environment.
-The migration and event-flow tests in `backend/tests/test_event_store_postgres.py`
-run only with `CYBERSENTINEL_TEST_DATABASE=1` and the `POSTGRES_*` variables
-of a disposable database, because they drop and recreate its `public` schema:
+The PostgreSQL tests (`backend/tests/*_postgres.py`: migrations, login,
+lockout, sessions, roles, every detection rule with threshold, window,
+grouping, replay, out-of-order and concurrency cases, alert triage, the full
+incident workflow and the fixture scenario) run only with
+`CYBERSENTINEL_TEST_DATABASE=1` and the `POSTGRES_*` variables of a disposable
+database, because they drop and recreate its `public` schema. Install the
+agent too (`-e ./agent`): the scenario test feeds its fixtures through the API.
+
+```bash
+docker run -d --rm --name cs-test-db -p 127.0.0.1:5433:5432 \
+  -e POSTGRES_DB=cs_test -e POSTGRES_USER=cs_test -e POSTGRES_PASSWORD=cs-test-only \
+  postgres:16.15-alpine3.24
+export CYBERSENTINEL_TEST_DATABASE=1 POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5433 \
+  POSTGRES_DB=cs_test POSTGRES_USER=cs_test POSTGRES_PASSWORD=cs-test-only
+```
+
+Without these variables the PostgreSQL tests are reported as skipped.
 
 ```powershell
 py -3.12 -m venv .venv
-& .\.venv\Scripts\python.exe -m pip install -c backend\constraints.txt -e ".\backend[dev]"
+& .\.venv\Scripts\python.exe -m pip install -c backend\constraints.txt -e ".\backend[dev]" -e .\agent
 Push-Location backend
 & ..\.venv\Scripts\python.exe -m pytest
 & ..\.venv\Scripts\python.exe -m ruff check .
@@ -198,7 +296,8 @@ The same local checks on Linux or macOS (Python 3.12, Node.js 22 and pnpm 11;
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/python -m pip install -c backend/constraints.txt -e "./backend[dev]"
+.venv/bin/python -m pip install -c backend/constraints.txt -e "./backend[dev]" -e ./agent
+(cd agent && ../.venv/bin/python -m pytest && ../.venv/bin/python -m ruff check . && ../.venv/bin/python -m mypy)
 (cd backend && ../.venv/bin/python -m pytest && ../.venv/bin/python -m ruff check . && ../.venv/bin/python -m mypy)
 .venv/bin/python -m pytest tests/test_foundation_configuration.py
 .venv/bin/python -m ruff check tests
@@ -219,11 +318,15 @@ In a second terminal, liveness answers while readiness reports the missing
 database:
 
 ```bash
-curl -i http://127.0.0.1:8000/api/health/live   # HTTP 200 {"status":"ok","version":"0.1.0"}
+curl -i http://127.0.0.1:8000/api/health/live   # HTTP 200 {"status":"ok","version":"0.2.0"}
 curl -i http://127.0.0.1:8000/api/health/ready  # HTTP 503 {"detail":"Service is not ready"}, Retry-After: 5
 ```
 
-Run the black-box suite in healthy and database-outage phases. Every phase has
+Run the black-box suite in healthy and database-outage phases. Export
+`CYBERSENTINEL_INGEST_TOKEN`, `CYBERSENTINEL_DEMO_USER` and
+`CYBERSENTINEL_DEMO_PASSWORD` of an analyst created as in the quick start, so
+that the event round trip and the full demo scenario also run through the
+stack; without them those two tests are skipped. Every phase has
 its own exit code, and the `finally` block restores PostgreSQL even when a test
 fails:
 
@@ -278,7 +381,8 @@ On Linux, use `.venv/bin/python -m pytest tests/integration` after exporting
 the same variables and restore PostgreSQL with Compose in a shell cleanup
 trap. The suite checks the built frontend, health contracts through the direct
 backend port and Nginx, failure sanitization, HTTP error contracts, Nginx
-security headers, and the runtime absence of a PostgreSQL host-port binding.
+security headers, the runtime absence of a PostgreSQL host-port binding, login
+through Nginx and the whole demo scenario. CI runs exactly this on every push.
 It is skipped unless explicitly enabled for a running stack.
 
 ## Project layout
@@ -286,21 +390,28 @@ It is skipped unless explicitly enabled for a running stack.
 ```text
 backend/             FastAPI service
 frontend/            React and Vite application
-agent/               Reserved for the Stage 4 endpoint agent
+agent/               Log collectors (Linux auth log, Windows Security JSONL) and fixtures
 backend/src/cybersentinel_backend/migrations/  Alembic migrations
 docker/              Shared container assets when they become necessary
 docs/                 Architecture and implementation documentation
-scripts/              Operational scripts (synthetic event sender)
+scripts/              Synthetic event sender and the end-to-end demo scenario
 tests/                Repository configuration and cross-service tests
-.github/workflows/    CI workflows introduced in Stage 24
+.github/workflows/    CI: lint, types, unit, PostgreSQL and full-stack tests
 docker-compose.yml    Local three-service stack
 ```
 
 Reserved directories contain no placeholder implementation and do not imply
 that their future features are available.
 
-## Security posture for this stage
+## Security posture
 
+- Passwords are hashed with scrypt (n=2^15, r=8, p=1, 16-byte salt); session
+  tokens are 256-bit random values stored as SHA-256 digests and revocable.
+- The browser keeps the session token in memory only; a reload signs out.
+- Login answers identically for unknown users, wrong passwords, locked and
+  inactive accounts, and an unknown user costs the same scrypt verification.
+- The agent keeps only the program path of sudo commands (arguments can hold
+  secrets) and refuses plain HTTP to non-loopback APIs.
 - `.env` and common private-key formats are ignored by Git.
 - Runtime credentials are injected through environment variables.
 - PostgreSQL has no host port mapping.
@@ -318,6 +429,5 @@ that you own or are explicitly authorized to monitor.
 
 ## Implementation roadmap
 
-Development follows strict stage gates: build, run, test, inspect errors,
-review structure and security, and only then proceed. The ordered plan is in
+The staged plan and the status of each stage are in
 [docs/implementation-plan.md](docs/implementation-plan.md).

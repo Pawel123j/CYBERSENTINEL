@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from cybersentinel_backend import migrate
 from cybersentinel_backend.config import Settings
 from cybersentinel_backend.main import create_app
+from cybersentinel_backend.manage import create_user
 from cybersentinel_backend.models import Base
 
 pytestmark = pytest.mark.skipif(
@@ -27,13 +28,19 @@ pytestmark = pytest.mark.skipif(
     reason="set CYBERSENTINEL_TEST_DATABASE=1 and POSTGRES_* for a disposable database",
 )
 
-READ_HEADERS = {"X-CyberSentinel-Read-Token": "r" * 40}
 TOKEN = "integration-test-ingest-token-0123456789"  # noqa: S105 - synthetic
+PASSWORD = "synthetic-password-for-tests"  # noqa: S105 - synthetic
+
+
+def login(client: TestClient, username: str) -> dict[str, str]:
+    response = client.post("/api/auth/login", json={"username": username, "password": PASSWORD})
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['token']}"}
 
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(CYBERSENTINEL_INGEST_TOKEN=TOKEN, CYBERSENTINEL_READ_TOKEN="r" * 40)
+    return Settings(CYBERSENTINEL_INGEST_TOKEN=TOKEN)
 
 
 async def _with_connection(settings: Settings, statements: list[str]) -> None:
@@ -96,9 +103,19 @@ def test_migrations_upgrade_from_empty_database_and_match_models(
     migrate.upgrade(empty_database)
     tables, differences, versions = asyncio.run(_inspect(empty_database))
 
-    assert {"devices", "events", "alembic_version"} <= tables
+    assert {
+        "devices",
+        "events",
+        "users",
+        "user_sessions",
+        "alerts",
+        "alert_events",
+        "incidents",
+        "incident_timeline",
+        "alembic_version",
+    } <= tables
     assert differences == []
-    assert versions == ["0001"]
+    assert versions == ["0002"]
 
     migrate.downgrade(empty_database, "base")
     tables, _, versions = asyncio.run(_inspect(empty_database))
@@ -107,16 +124,24 @@ def test_migrations_upgrade_from_empty_database_and_match_models(
 
     migrate.upgrade(empty_database)
     _, _, versions = asyncio.run(_inspect(empty_database))
+    assert versions == ["0002"]
+
+    # The Stage 1 schema upgrades in place, keeping stored events.
+    migrate.downgrade(empty_database, "0001")
+    _, _, versions = asyncio.run(_inspect(empty_database))
     assert versions == ["0001"]
+    migrate.upgrade(empty_database)
 
 
 def test_ingested_event_is_read_back_by_a_fresh_application(
     empty_database: Settings,
 ) -> None:
     migrate.upgrade(empty_database)
+    asyncio.run(create_user(empty_database, "viewer1", "viewer", PASSWORD))
 
     with TestClient(create_app(settings=empty_database)) as client:
-        response = client.get("/api/events", headers=READ_HEADERS)
+        read_headers = login(client, "viewer1")
+        response = client.get("/api/events", headers=read_headers)
         assert response.headers["Cache-Control"] == "no-store"
         assert response.json() == {"events": []}
         created = ingest(client)
@@ -131,7 +156,7 @@ def test_ingested_event_is_read_back_by_a_fresh_application(
     # A new application instance has its own engine and pool: what it reads
     # comes from PostgreSQL, as after a browser refresh or an API restart.
     with TestClient(create_app(settings=empty_database)) as client:
-        listed = client.get("/api/events", headers=READ_HEADERS).json()["events"]
+        listed = client.get("/api/events", headers=read_headers).json()["events"]
 
     assert len(listed) == 1
     event = listed[0]

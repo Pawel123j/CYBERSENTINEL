@@ -36,13 +36,13 @@ function renderPanel(refreshing: boolean): string {
     endpoint: "/api/health/live",
     statusCode: 200,
     checkedAt: "2026-01-01T00:00:00.000Z",
-    payload: { status: "ok", version: "0.1.0" },
+    payload: { status: "ok", version: "0.2.0" },
   });
   client.setQueryData(["health", "ready"], {
     endpoint: "/api/health/ready",
     statusCode: 200,
     checkedAt: "2026-01-01T00:00:00.000Z",
-    payload: { status: "ready", version: "0.1.0" },
+    payload: { status: "ready", version: "0.2.0" },
   });
   client.setQueryData(["events"], []);
   if (refreshing) {

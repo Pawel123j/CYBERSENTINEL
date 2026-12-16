@@ -37,6 +37,13 @@ function EventRow({ event }: { event: DeviceEvent }) {
           </span>
         </p>
         <p className="mt-1 text-sm leading-6 break-words text-slate-400">{event.message}</p>
+        {event.username || event.source_ip ? (
+          <p className="mt-1 font-mono text-[0.68rem] text-slate-500">
+            {event.username ? `user ${event.username}` : null}
+            {event.username && event.source_ip ? " · " : null}
+            {event.source_ip ? `from ${event.source_ip}` : null}
+          </p>
+        ) : null}
       </div>
       <div className="flex flex-wrap gap-2 sm:justify-end">
         {event.synthetic ? (
@@ -87,7 +94,9 @@ export function EventsPanel({ query }: { query: UseQueryResult<DeviceEvent[], Er
         {query.isSuccess && query.data.length === 0 ? (
           <p className="text-sm leading-6 text-slate-400">
             No events have been received yet. Send a synthetic one with{" "}
-            <code className="text-cyan-200/80">python scripts/send_synthetic_event.py</code>.
+            <code className="text-cyan-200/80">python scripts/send_synthetic_event.py</code>{" "}
+            or run the full scenario with{" "}
+            <code className="text-cyan-200/80">python scripts/run_demo.py</code>.
           </p>
         ) : null}
 
